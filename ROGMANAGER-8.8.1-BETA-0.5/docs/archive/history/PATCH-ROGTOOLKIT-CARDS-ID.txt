@@ -1,0 +1,22 @@
+ROG MANAGER — PATCH ROG TOOLKIT CARDS
+
+Perubahan UI:
+- ROG TOOLKIT sekarang memakai tiga panel terpisah bergaya kartu kaca seperti WebUI ROG K-Switcher v2.32.48.
+- APP PROFILES dan DEVICE FAKER masing-masing menjadi kartu mandiri dengan tab pill, tile transparan, ikon, dan chip aksi.
+- Catatan perilaku GPU msm-adreno-tz tetap dipertahankan dalam kartu informasi tersendiri.
+- Callback tetap memakai showAppProfiles() dan showSpoofProfiles(); tidak ada perubahan backend, konfigurasi, atau tuning CPU/GPU.
+- Bagian lain dari MainActivity tidak diubah oleh patch UI ini.
+
+Build identity:
+- Android versionCode: 47 (naik dari 46 agar APK dapat memperbarui build DEV32 sebelumnya).
+- Android versionName: 0.3.9-dev32-rogtoolkit-cards.
+- AIO module target: DEV36-FIX31, module versionCode 435.
+
+Cara build dan repack:
+1. Ekstrak source ZIP ke folder proyek ROGBattery.
+2. Pastikan ZIP DEV36-FIX30 ada di /sdcard/Download/.
+3. Jalankan: bash build-termux.sh
+4. Jalankan: python tools/repack-aio-fix31.py
+5. Hasil akan dibuat di /sdcard/Download/ dengan nama ROGMANAGER-AIO-KSU-0.4.0-aio4.1-DEV36-FIX31-ROGTOOLKIT-CARDS.zip.
+
+Catatan: proses repack memakai FIX30 sebagai basis sehingga seluruh backend, toast fix, payload, dan file modul FIX30 dipertahankan. Hanya APK, metadata versi modul, dan teks versi installer yang diperbarui.

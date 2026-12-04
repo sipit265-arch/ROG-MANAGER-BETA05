@@ -1,0 +1,41 @@
+ROG MANAGER - Localization Audit REV5
+SOURCE ONLY / NO APK BUILD / NO AIO REPACK
+
+Basis: user-provided REV4-LOCALIZATION-NO-BUILD source.
+
+Audited user-visible text paths:
+- MainActivity navigation, headings, cards, metric labels, mode labels, battery status/health, ROG status, Fast Charging status, profile dialogs, Device Faker pickers, FPS dialogs, Toast helper, and dynamic bridge result dialogs.
+- Battery Monitor Options labels, descriptions, threshold selectors, reset confirmation, and history dialog.
+- BatterySessionEngine generated history (active/completed headings, level transition, duration, consumption, screen-on/off, active/idle drain, deep sleep, awake).
+- BatteryMonitorService compact Notification.Builder text, collapsed RemoteViews, expanded RemoteViews, idle-drain warning, channel name and description.
+- FpsRecorderService overlay labels, foreground notification title/content, notification channel name/description, and language-switch refresh while the service is active.
+- Root Engine and Fast Charging dynamic status fragments, including common backend state tokens and result wording.
+- Notification XML layouts were checked; they contain no hardcoded user-facing text.
+- Boot receiver contains log-only messages, not user-facing UI strings.
+
+Fixes:
+1. Normalized central phrase table to English -> Indonesian direction; duplicate keys removed.
+2. Compiled translation regexes once and reused them instead of compiling on every notification refresh.
+3. Added uppercase battery states and health values, ROG mode labels, FPS labels, Fast Charging/Charge Limit backend states, and common Root Engine messages.
+4. Added dynamic duration unit conversion: Indonesian 'j' (jam) <-> English 'h' (hours).
+5. Battery history dialog now passes generated text through UiLocalization.
+6. Collapsed battery notification now uses translated strings; previously its RemoteViews received raw source-language text.
+7. Battery notification channel metadata is refreshed when notification is rebuilt, so language changes can update channel name/description without changing channel ID or importance.
+8. FPS notification/channel content now uses central localization. A package-scoped, non-exported language-change broadcast refreshes the running FPS notification and overlay measurement/STOP labels without restarting the recorder.
+9. MainActivity sends the language-change broadcast after saving the ID/EN preference.
+10. Fast Charging direction and ROG mode status now use localized display labels; technical backend identifiers remain unchanged.
+
+Verification performed:
+- UiLocalization.kt compiled using a minimal Android Context/SharedPreferences stub.
+- Representative ID and EN outputs tested for uppercase charging states, mode and health labels, charging speed, active/idle drain, screen-on/off, deep sleep/awake, history labels/duration, Root Engine errors, Fast Charging states, and notification channel names.
+- Changed Android Kotlin files passed a parser scan with no 'expecting' syntax diagnostics. Full Android compilation was not run because Android SDK/android.jar is unavailable in this environment.
+- XML resources parsed successfully.
+- All 15 bundled shell scripts passed `sh -n`.
+- ZIP integrity/CRC checked after packaging.
+
+Limits (not falsely claimed as device-tested):
+- Actual UI rendering, truncation, notification channel metadata behavior, and service refresh must still be verified on the target Android 16 ROM.
+- Vendor-specific/free-form backend messages not in the known phrase map may retain their original language; package names, device model names, governor names, commands, status IDs, measured values and units are intentionally preserved where translation would damage technical meaning.
+- Android SDK/Gradle compilation and device runtime tests have not been run.
+
+No APK build, Gradle build, AIO repack, module installation, or root command execution was performed.

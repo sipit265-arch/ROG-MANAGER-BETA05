@@ -1,0 +1,123 @@
+--- a/app/src/main/assets/payload/fc/backend.sh
++++ b/app/src/main/assets/payload/fc/backend.sh
+@@ -117,7 +117,7 @@
+       '/sys/class/qcom-battery/restricted_current|5050000' \
+       '/sys/class/power_supply/pc_port/current_max|5050000' \
+       '/sys/class/power_supply/constant_charge_current__max|5050000'; do
+-        N=${SPEC%%|*}; V=${SPEC#*|}
++        N=$(field_get "$SPEC" 1); V=$(field_get "$SPEC" 2)
+         [ -e "$N" ] || continue
+         if ! own_take "$J_SMOOTH" "$N" "$V" any; then
+             [ "$(rd "$N")" = "$V" ] || write_log "Smooth node tidak diterapkan: $N target=$V"
+@@ -136,6 +136,12 @@
+ CAP_NODE=/sys/class/power_supply/battery/constant_charge_current_max
+ CAP_NODE_MAIN=/sys/class/power_supply/main/constant_charge_current_max
+ 
++# Android /system/bin/sh pada perangkat target tidak memproses pola parameter
++# ${value#*|} / ${value%%|*} seperti yang diasumsikan script lama.
++# Semua parsing record ber-delimiter wajib melalui cut agar konsisten.
++field_get() { # $1 record, $2 nomor kolom (1-based)
++    printf '%s\n' "$1" | cut -d'|' -f"$2"
++}
+ own_ent() { # $1 journal, $2 node -> "v0|vt" bila ada
+     grep -m 1 "^$2|" "$1" 2>/dev/null | cut -d'|' -f2-3
+ }
+@@ -194,27 +200,27 @@
+     if [ -n "$ENT" ]; then
+         # FIX19: journal lama bisa menyimpan nilai ROG sebagai V0; V0 yang benar adalah nilai asli vendor.
+         orig_seed "$N" "$(orig_default "$N")"
+-        ORV=$(orig_get "$N"); [ -n "$ORV" ] && ENT="$ORV|${ENT#*|}"
++        ORV=$(orig_get "$N"); [ -n "$ORV" ] && ENT="$ORV|$(field_get "$ENT" 2)"
+     fi
+     if [ "$CUR" = "$T" ]; then
+         # Nilai yang kebetulan sama bukan bukti ROG menulis node.
+         # Hanya pulihkan jurnal tertunda (nilai awal sudah dicatat sebelum write).
+         if [ -n "$ENT" ]; then
+-            V0=${ENT%%|*}; VT=${ENT#*|}
++            V0=$(field_get "$ENT" 1); VT=$(field_get "$ENT" 2)
+             if [ "$VT" = "$T" ]; then return 0; fi
+             if [ "$VT" = "-" ]; then own_put "$J" "$N" "$V0" "$T"; return 0; fi
+         fi
+         return 1
+     fi
+     if [ -n "$ENT" ]; then
+-        VT=${ENT#*|}
++        VT=$(field_get "$ENT" 2)
+         if [ "$VT" != "-" ] && [ "$CUR" != "$VT" ]; then
+             own_del "$J" "$N"; ENT=""
+             write_log "$N diubah pihak lain (sekarang $CUR): kepemilikan dilepas, tidak ditimpa"
+         fi
+     fi
+     if [ -n "$ENT" ]; then
+-        V0=${ENT%%|*}
++        V0=$(field_get "$ENT" 1)
+         if node_write "$N" "$T"; then own_put "$J" "$N" "$V0" "$T"; return 0; fi
+         TAKE_WHY=$NW_WHY
+         write_log "$(take_reason "$N" "$T" "$NW_WHY")"; return 1
+@@ -293,7 +299,7 @@
+     [ -e "$1" ] || return 1
+     ENT=$(own_ent "$J_CAP" "$1")
+     [ -n "$ENT" ] || return 1
+-    VT=${ENT#*|}
++    VT=$(field_get "$ENT" 2)
+     [ "$VT" = "$2" ] && [ "$(rd "$1")" = "$2" ]
+ }
+ thermal_verify() { # $1 = mA: node aktif benar-benar dimiliki dan readback tepat
+@@ -334,7 +340,7 @@
+         return $?
+     fi
+     [ -n "$ACTIVE" ] || return 1
+-    ENT=$(own_ent "$J_CAP" "$ACTIVE"); VT=${ENT#*|}
++    ENT=$(own_ent "$J_CAP" "$ACTIVE"); VT=$(field_get "$ENT" 2)
+     [ "$VT" = "$T" ] && [ "$(rd "$ACTIVE")" = "$T" ]
+ }
+ cap_apply() { # $1=mA; prefer QCOM pair, else exactly one FCC node
+@@ -344,7 +350,7 @@
+     if qcom_ready; then
+         # Release the previous fallback before switching backend; never stack two FCC controls.
+         [ ! -s "$J_CAP" ] || own_release "$J_CAP" || return 1
+-        ENT=$(own_ent "$J_QCOM_CUR" "$QCOM_CUR"); VT=${ENT#*|}
++        ENT=$(own_ent "$J_QCOM_CUR" "$QCOM_CUR"); VT=$(field_get "$ENT" 2)
+         if [ "$(rd "$QCOM_CUR")" = "$T" ] && [ "$(rd "$QCOM_EN")" = "1" ] && [ "$VT" = "$T" ]; then
+             echo qcom > "$CAP_ACTIVE"
+             echo "$QCOM_CUR|OK|$T|$T" > "$NODES_STATE.tmp"; echo "$QCOM_EN|OK|1|1" >> "$NODES_STATE.tmp"; mv "$NODES_STATE.tmp" "$NODES_STATE"
+@@ -378,7 +384,7 @@
+     # Fallback is a single FCC node. Do not write usb current_max/input_current_limit.
+     for CAP_NODE_X in "$CAP_NODE" "$CAP_NODE_MAIN"; do
+         [ -e "$CAP_NODE_X" ] || continue
+-        ENT=$(own_ent "$J_CAP" "$CAP_NODE_X"); VT=${ENT#*|}
++        ENT=$(own_ent "$J_CAP" "$CAP_NODE_X"); VT=$(field_get "$ENT" 2)
+         if [ "$(rd "$CAP_NODE_X")" = "$T" ] && [ "$VT" = "$T" ]; then
+             echo "$CAP_NODE_X" > "$CAP_ACTIVE"
+             echo "$CAP_NODE_X|OK|$T|$T" > "$NODES_STATE.tmp"; mv "$NODES_STATE.tmp" "$NODES_STATE"
+@@ -884,12 +890,16 @@
+         CAPNOW=0; OWNCAP=0; ACTIVE_OK=0
+         if [ "$ACTIVE_NODE" = "qcom" ]; then
+             QV=$(rd "$QCOM_CUR"); QE=$(rd "$QCOM_EN")
+-            QCE=$(own_ent "$J_QCOM_CUR" "$QCOM_CUR"); QCV=${QCE#*|}
+-            QEE=$(own_ent "$J_QCOM_EN" "$QCOM_EN"); QEV=${QEE#*|}
++            QCE=$(own_ent "$J_QCOM_CUR" "$QCOM_CUR"); QCV=$(field_get "$QCE" 2)
++            QEE=$(own_ent "$J_QCOM_EN" "$QCOM_EN"); QEV=$(field_get "$QEE" 2)
+             case "$QV" in ''|*[!0-9]*) QV=0 ;; esac
+-            if [ "$QE" = "1" ] && { [ "$QCV" = "$QV" ] || [ "$QEV" = "1" ]; }; then CAPNOW=$QV; ACTIVE_OK=1; OWNCAP=1; fi
++            # Ownership QCOM sah hanya bila KEDUA journal cocok dengan readback.
++            # Satu journal saja tidak membuktikan pasangan restrict_cur/restrict_chg.
++            if [ "$QE" = "1" ] && [ -n "$QCE" ] && [ -n "$QEE" ] && [ "$QCV" = "$QV" ] && [ "$QEV" = "$QE" ]; then
++                CAPNOW=$QV; ACTIVE_OK=1; OWNCAP=1
++            fi
+         elif [ -n "$ACTIVE_NODE" ] && [ "$ACTIVE_NODE" != "qcom" ]; then
+-            ENT=$(own_ent "$J_CAP" "$ACTIVE_NODE"); VT=${ENT#*|}
++            ENT=$(own_ent "$J_CAP" "$ACTIVE_NODE"); VT=$(field_get "$ENT" 2)
+             if [ -n "$ENT" ] && [ "$VT" != "-" ] && [ "$(rd "$ACTIVE_NODE")" = "$VT" ]; then CAPNOW=$VT; ACTIVE_OK=1; OWNCAP=1; fi
+         fi
+         if [ "$ACTIVE_OK" != "1" ]; then
+@@ -924,8 +934,7 @@
+                 [ "$V" -gt 0 ] && [ "$V" -lt "$CFGUA" ] && KERNEL_LOWER=1
+             done
+             [ "$(rd "$QCOM_EN")" = "1" ] && [ "$(rd "$QCOM_CUR")" = "$CFGUA" ] && PREEXISTING=1
+-            if [ "$(rd "$QCOM_EN")" = "1" ] && [ "$(rd "$QCOM_CUR")" = "$CFGUA" ]; then CS=APPLIED
+-            elif [ "$KERNEL_LOWER" = "1" ]; then CS=KERNEL_LIMITED
++            if [ "$KERNEL_LOWER" = "1" ]; then CS=KERNEL_LIMITED
+             elif [ "$PREEXISTING" = "1" ]; then CS=PREEXISTING
+             else CS=FAILED; fi
+         fi

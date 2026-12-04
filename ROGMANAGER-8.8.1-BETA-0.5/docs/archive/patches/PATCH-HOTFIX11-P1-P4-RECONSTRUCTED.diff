@@ -1,0 +1,685 @@
+--- a/app/src/main/assets/fps/fps_daemon.sh
++++ b/app/src/main/assets/fps/fps_daemon.sh
+@@ -1,10 +1,9 @@
+ #!/system/bin/sh
+ # ROG MANAGER FPS daemon (root). Usage: sh fps_daemon.sh <workdir>
+-# Lifecycle: started once, then standby (no dumpsys calls) while target_pkg.txt is absent.
+-# Stop in the app only removes target_pkg.txt; the daemon keeps running.
+-# The app kills it only when its UI is destroyed; on TERM/INT/HUP it disables timestats first.
++# Lifecycle: telemetry consumers hold independent leases; FPS target has a separate lease.
++# Closing the FPS HUD releases only its lease; Battery Monitor can keep telemetry alive.
+ # target_pkg.txt = package name, or "auto" (follow the last game in front; ROG MANAGER and systemui are ignored).
+-# Files: running.flag (loop runs while present), mode.txt (FULL | MINIMAL), target_pkg.txt (package being recorded),
++# Files: running.flag, mode.txt, target_pkg.txt, fps_target.heartbeat, ipc battery/fps consumer heartbeats,
+ #        fps.txt (legacy latest line), pkg.txt (legacy package), fps.tick (atomic tick + package), fps.txt.pid (this shell's PID).
+ # Line: MINIMAL -> "status" ; FULL -> "status|cpuTemp|gpuFreq|socTemp|core0:core1:..."
+ # status: FPS with 1 decimal | "bg" (target not in foreground, auto-pause) | "nofps" (target in front, no layer yet)
+@@ -21,7 +20,7 @@
+   mkdir daemon.lock 2>/dev/null || exit 0
+ fi
+ echo $$ > fps.txt.pid
+-[ -z "$IPC_DIR" ] || printf '1\n' > "$D/ipc.version"
++[ -z "$IPC_DIR" ] || printf '3\n' > "$D/ipc.version"
+ # Stale per-tick windows from an earlier daemon must never bind to a new seq.
+ rm -f stats.[0-9]* stats.tmp
+ RUN=1
+@@ -167,6 +166,16 @@
+ TICK_SEQ=$(awk '{printf "%d", $1 * 1000}' /proc/uptime 2>/dev/null)
+ case "$TICK_SEQ" in ''|*[!0-9]*) TICK_SEQ=0 ;; esac
+ TICK_PKG=-
++# Heartbeat mtimes use wall-clock seconds (stat -c %Y), independent from Android elapsedRealtime.
++beat_fresh() {
++  [ -f "$1" ] || return 1
++  _now=$(date +%s 2>/dev/null); _beat=$(stat -c %Y "$1" 2>/dev/null)
++  case "$_now:$_beat" in *[!0-9:]*|:*) return 1 ;; esac
++  [ $((_now - _beat)) -ge 0 ] && [ $((_now - _beat)) -le 30 ]
++}
++consumer_active() {
++  beat_fresh "$IPC_DIR/battery.heartbeat" || beat_fresh "$IPC_DIR/fps.heartbeat"
++}
+ publish_line() {
+   TICK_SEQ=$((TICK_SEQ + 1))
+   _pl_ts=$(awk '{printf "%d", $1 * 1000}' /proc/uptime 2>/dev/null); [ -n "$_pl_ts" ] || _pl_ts=-1
+@@ -174,6 +183,47 @@
+   # Package and FPS payload are published together, so a reader can never pair an old tick with a new pkg.txt.
+   echo "$TICK_SEQ $_pl_ts $1 ${TICK_PKG:--}" > fps.tick.tmp && mv fps.tick.tmp fps.tick
+ }
++# Read one sysfs attribute with shell builtins; no cat process is spawned per battery node.
++BATTERY_SYSFS_ROOT="${ROG_BATTERY_SYSFS_ROOT:-/sys/class/power_supply/battery}"
++read_node() {
++  _rn_path="$1"
++  _rn_value=""
++  if [ -r "$_rn_path" ]; then IFS= read -r _rn_value < "$_rn_path" 2>/dev/null || true; fi
++  printf '%s' "$_rn_value"
++}
++valid_number() {
++  case "$1" in
++    ''|+) return 1 ;;
++    -*) _vn=${1#-}; [ -n "$_vn" ] || return 1; case "$_vn" in *[!0-9]*) return 1;; esac ;;
++    +*) _vn=${1#+}; [ -n "$_vn" ] || return 1; case "$_vn" in *[!0-9]*) return 1;; esac ;;
++    *) case "$1" in *[!0-9]*) return 1;; esac ;;
++  esac
++  return 0
++}
++# Add schema-v2 value and explicit validity/source/error metadata.
++field() {
++  _f_name="$1"; _f_value="$2"; _f_source="$3"; _f_valid="$4"; _f_error="$5"
++  printf '%s.value=%s\n%s.valid=%s\n%s.source=%s\n%s.error=%s\n' \
++    "$_f_name" "$_f_value" "$_f_name" "$_f_valid" "$_f_name" "$_f_source" "$_f_name" "$_f_error"
++}
++battery_telemetry() {
++  B_LEVEL=$(read_node "$BATTERY_SYSFS_ROOT/capacity")
++  B_CURRENT=$(read_node "$BATTERY_SYSFS_ROOT/current_now")
++  B_AVG=$(read_node "$BATTERY_SYSFS_ROOT/current_avg")
++  B_VOLT=$(read_node "$BATTERY_SYSFS_ROOT/voltage_now")
++  B_COUNTER=$(read_node "$BATTERY_SYSFS_ROOT/charge_counter")
++  B_FULL=$(read_node "$BATTERY_SYSFS_ROOT/charge_full")
++  B_DESIGN=$(read_node "$BATTERY_SYSFS_ROOT/charge_full_design")
++  B_TEMP=$(read_node "$BATTERY_SYSFS_ROOT/temp")
++  B_STATUS=$(read_node "$BATTERY_SYSFS_ROOT/status")
++  for _pair in "battery_level:$B_LEVEL" "battery_current_ua:$B_CURRENT" "battery_current_avg_ua:$B_AVG" "battery_voltage_uv:$B_VOLT" "battery_charge_counter_uah:$B_COUNTER" "battery_charge_full_uah:$B_FULL" "battery_charge_design_uah:$B_DESIGN" "battery_temp_deci_c:$B_TEMP"; do
++    _name=${_pair%%:*}; _value=${_pair#*:}; _ok=0; _err=unavailable
++    if valid_number "$_value"; then _ok=1; _err=; fi
++    eval "BT_${_name}=\$_value"; eval "BV_${_name}=\$_ok"; eval "BE_${_name}=\$_err"
++  done
++  case "$B_STATUS" in Charging|Discharging|Full|Not\ charging) BS_OK=1; BS_ERR= ;; *) BS_OK=0; BS_ERR=unavailable ;; esac
++}
++
+ publish_telemetry() {
+   [ -n "$IPC_DIR" ] && [ -d "$IPC_DIR" ] || return 0
+   _stats=""
+@@ -182,44 +232,71 @@
+       _stats=$(base64 "stats.$TICK_SEQ" 2>/dev/null | tr -d '\n')
+     fi;;
+   esac
+-  _tmp="$IPC_DIR/telemetry.state.tmp"
++  battery_telemetry
++  _tmp="$IPC_DIR/telemetry.state.tmp.$$"
++  _uptime=$(awk '{printf "%d", $1 * 1000}' /proc/uptime 2>/dev/null); valid_number "$_uptime" || _uptime=0
++  _timestamp=$(date +%s 2>/dev/null); valid_number "$_timestamp" || _timestamp=0; _timestamp=$((_timestamp * 1000))
+   {
++    printf 'schema=2\nseq=%s\nuptime_ms=%s\ntimestamp_ms=%s\n' "$TICK_SEQ" "$_uptime" "$_timestamp"
+     printf 'fps_tick=%s %s %s %s\n' "$TICK_SEQ" "$_pl_ts" "$1" "${TICK_PKG:--}"
+-    printf 'fps_line=%s\n' "$1"
+-    printf 'fps_pkg=%s\n' "${TICK_PKG:--}"
+-    printf 'fps_stats_b64=%s\n' "$_stats"
+-    printf 'cpu_temp=%s\n' "$CPU_T"
+-    printf 'soc_temp=%s\n' "$SOC_T"
+-    printf 'gpu_temp=%s\n' "$GPU_T"
+-    printf 'gpu_mhz=%s\n' "$GPU"
+-    printf 'cpu_cores=%s\n' "$CORES"
++    printf 'fps_line=%s\nfps_pkg=%s\nfps_stats_b64=%s\n' "$1" "${TICK_PKG:--}" "$_stats"
++    field fps_line "$1" daemon 1 ''
++    field fps_pkg "${TICK_PKG:--}" daemon 1 ''
++    field fps_stats_b64 "$_stats" surfaceflinger "$( [ -n "$_stats" ] && echo 1 || echo 0 )" "$( [ -n "$_stats" ] || echo unavailable )"
++    field cpu_temp "$CPU_T" thermal  "$( [ "$CPU_T" != - ] && echo 1 || echo 0 )" "$( [ "$CPU_T" != - ] || echo unavailable )"
++    field soc_temp "$SOC_T" thermal "$( [ "$SOC_T" != - ] && echo 1 || echo 0 )" "$( [ "$SOC_T" != - ] || echo unavailable )"
++    field gpu_temp "$GPU_T" thermal "$( [ "$GPU_T" != - ] && echo 1 || echo 0 )" "$( [ "$GPU_T" != - ] || echo unavailable )"
++    field gpu_mhz "$GPU" sysfs "$( [ "$GPU" != - ] && echo 1 || echo 0 )" "$( [ "$GPU" != - ] || echo unavailable )"
++    field cpu_cores "$CORES" sysfs "$( [ "$CORES" != - ] && echo 1 || echo 0 )" "$( [ "$CORES" != - ] || echo unavailable )"
++    field battery_level "$B_LEVEL" sysfs "$BV_battery_level" "$BE_battery_level"
++    field battery_current_ua "$B_CURRENT" sysfs "$BV_battery_current_ua" "$BE_battery_current_ua"
++    field battery_current_avg_ua "$B_AVG" sysfs "$BV_battery_current_avg_ua" "$BE_battery_current_avg_ua"
++    field battery_voltage_uv "$B_VOLT" sysfs "$BV_battery_voltage_uv" "$BE_battery_voltage_uv"
++    field battery_charge_counter_uah "$B_COUNTER" sysfs "$BV_battery_charge_counter_uah" "$BE_battery_charge_counter_uah"
++    field battery_charge_full_uah "$B_FULL" sysfs "$BV_battery_charge_full_uah" "$BE_battery_charge_full_uah"
++    field battery_charge_design_uah "$B_DESIGN" sysfs "$BV_battery_charge_design_uah" "$BE_battery_charge_design_uah"
++    field battery_temp_deci_c "$B_TEMP" sysfs "$BV_battery_temp_deci_c" "$BE_battery_temp_deci_c"
++    field battery_status "$B_STATUS" sysfs "$BS_OK" "$BS_ERR"
++    printf 'end_marker=ROG_TELEMETRY_END\n'
+   } > "$_tmp" || return 0
+   chmod 0644 "$_tmp" 2>/dev/null || true
+   [ -z "$IPC_UID" ] || chown "$IPC_UID:$IPC_UID" "$_tmp" 2>/dev/null || true
+   mv -f "$_tmp" "$IPC_DIR/telemetry.state" 2>/dev/null || rm -f "$_tmp"
+ }
++
+ while [ "$RUN" -eq 1 ] && [ -f running.flag ]; do
+   touch heartbeat
+   target=$(head -n 1 target_pkg.txt 2>/dev/null | tr -d '\r')
+-  if [ -z "$target" ]; then
+-    # Standby: no dumpsys calls. Self-exit after five idle minutes; next start relaunches it.
++  if ! consumer_active; then
++    # No telemetry consumer has renewed its lease. Give services a short restart grace period.
+     [ "$TSTATS" -eq 1 ] && dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
+     TSTATS=0
+-    rm -f stats.[0-9]* stats.tmp
+-    if [ "$tick" -ne 0 ]; then TICK_PKG=-; publish_line bg; fi
+-    tick=0
++    rm -f target_pkg.txt fps_target.heartbeat stats.[0-9]* stats.tmp
+     IDLE_TICKS=$((IDLE_TICKS + 1))
+-    if [ "$IDLE_TICKS" -ge 300 ]; then break; fi
++    [ "$IDLE_TICKS" -ge 30 ] && break
+     sleep 1
+     continue
+   fi
+   IDLE_TICKS=0
+ 
+-  # Recover from a stale target heartbeat (app/service died unexpectedly).
+-  now=$(date +%s 2>/dev/null); hb=$(stat -c %Y client.heartbeat 2>/dev/null)
+-  if [ -n "$IPC_DIR" ] && [ -f "$IPC_DIR/client.heartbeat" ]; then hb=$(stat -c %Y "$IPC_DIR/client.heartbeat" 2>/dev/null); fi
+-  if [ -n "$hb" ] && [ -n "$now" ] && [ $((now - hb)) -gt 30 ]; then
+-    rm -f target_pkg.txt stats.[0-9]* stats.tmp
++  if [ -z "$target" ]; then
++    # Battery-only consumer: publish low-frequency system telemetry without any dumpsys/FPS work.
++    [ "$TSTATS" -eq 1 ] && dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
++    TSTATS=0
++    rm -f stats.[0-9]* stats.tmp
++    if [ "$MODE" = "FULL" ] && [ $((tick % 4)) -eq 0 ]; then telemetry; fi
++    TICK_PKG=-
++    line="bg|$CPU_T|$GPU|$SOC_T|$CORES|$GPU_T"
++    publish_line "$line"
++    publish_telemetry "$line"
++    tick=$((tick + 1))
++    sleep 1
++    continue
++  fi
++
++  # FPS target lease is separate from telemetry consumer leases.
++  if ! beat_fresh "$IPC_DIR/fps_target.heartbeat"; then
++    rm -f target_pkg.txt fps_target.heartbeat stats.[0-9]* stats.tmp
+     [ "$TSTATS" -eq 1 ] && dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1
+     TSTATS=0
+     sleep 1
+--- a/app/src/main/java/com/kynos88/rogbattery/TelemetryIpc.kt
++++ b/app/src/main/java/com/kynos88/rogbattery/TelemetryIpc.kt
+@@ -14,40 +14,65 @@
+         val pkg: String,
+         val statsDump: String,
+         val seq: Long?,
+-        val tsMs: Long?
++        val tsMs: Long?,
++        val schema: Int = 1,
++        val uptimeMs: Long? = null,
++        val timestampMs: Long? = null,
++        val fields: Map<String, FieldValue> = emptyMap()
+     )
+ 
++    data class FieldValue(val value: String, val valid: Boolean, val source: String, val error: String)
++
+     private val io = Executors.newSingleThreadExecutor { r ->
+         Thread(r, "RogTelemetryIpc").apply { isDaemon = true }
+     }
+     private val current = AtomicReference<Snapshot?>(null)
+     @Volatile private var directory: File? = null
+     @Volatile private var observer: FileObserver? = null
+-    @Volatile private var lastBeat = 0L
++    @Volatile private var appContext: Context? = null
++    private val lastBeats = java.util.concurrent.ConcurrentHashMap<String, Long>()
+ 
+     @Synchronized
+     fun start(context: Context) {
++        appContext = context.applicationContext
+         val dir = File(context.cacheDir, "ipc")
+         if (!dir.exists()) dir.mkdirs()
+-        if (directory?.absolutePath == dir.absolutePath && observer != null) {
++        if (directory?.absolutePath == dir.absolutePath && observer != null && dir.isDirectory) {
+             refresh(dir)
+             return
+         }
+         observer?.stopWatching()
+         directory = dir
+         observer = object : FileObserver(dir.absolutePath,
+-            FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or FileObserver.CREATE or FileObserver.ATTRIB) {
++            FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or FileObserver.CREATE or
++                FileObserver.ATTRIB or FileObserver.DELETE_SELF or FileObserver.MOVE_SELF) {
+             override fun onEvent(event: Int, path: String?) {
+-                if (path == null || path == "telemetry.state") io.execute { refresh(dir) }
++                if ((event and (FileObserver.DELETE_SELF or FileObserver.MOVE_SELF)) != 0) {
++                    current.set(null)
++                    io.execute { appContext?.let { recoverObserver(it) } }
++                } else if (path == null || path == "telemetry.state") {
++                    io.execute { refresh(dir) }
++                }
+             }
+         }.also { it.startWatching() }
+         refresh(dir)
+-        heartbeat()
++    }
++
++    @Synchronized
++    private fun recoverObserver(context: Context) {
++        observer?.stopWatching()
++        observer = null
++        directory = null
++        current.set(null)
++        start(context)
+     }
+ 
+     private fun refresh(dir: File) {
+         val file = File(dir, "telemetry.state")
+-        val text = try { if (file.isFile && file.canRead()) file.readText() else return } catch (_: Exception) { return }
++        val text = try {
++            if (!dir.isDirectory || !file.isFile || !file.canRead()) { current.set(null); return }
++            file.readText()
++        } catch (_: Exception) { current.set(null); return }
+         val values = LinkedHashMap<String, String>()
+         text.lineSequence().forEach { row ->
+             val at = row.indexOf('=')
+@@ -57,24 +82,80 @@
+         val tickParts = tick.split(' ', limit = 4)
+         val seq = tickParts.getOrNull(0)?.toLongOrNull()
+         val ts = tickParts.getOrNull(1)?.toLongOrNull()
+-        val line = values["fps_line"] ?: tickParts.getOrNull(2) ?: return
++        val schema = values["schema"]?.toIntOrNull() ?: 1
++        if (schema !in 1..2) { current.set(null); return }
++        if (schema == 2 && values["end_marker"] != "ROG_TELEMETRY_END") { current.set(null); return }
++        val line = values["fps_line"] ?: tickParts.getOrNull(2)
++        if (line == null) { current.set(null); return }
+         val pkg = values["fps_pkg"] ?: tickParts.getOrNull(3) ?: ""
+         val stats = try {
+             val encoded = values["fps_stats_b64"].orEmpty()
+             if (encoded.isEmpty()) "" else String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+         } catch (_: Exception) { "" }
+-        current.set(Snapshot(line, pkg, stats, seq, ts))
++        val timestamp = values["timestamp_ms"]?.toLongOrNull() ?: file.lastModified()
++        if (schema == 2 && (values["seq"]?.toLongOrNull() == null ||
++                values["uptime_ms"]?.toLongOrNull() == null || values["timestamp_ms"]?.toLongOrNull() == null ||
++                seq == null || seq != values["seq"]?.toLongOrNull())) {
++            current.set(null); return
++        }
++        val now = System.currentTimeMillis()
++        if (timestamp <= 0L || now - timestamp > 5_000L || timestamp - now > 30_000L) {
++            current.set(null); return
++        }
++        val fields = LinkedHashMap<String, FieldValue>()
++        if (schema == 2) {
++            values.forEach { (key, value) ->
++                if (key.endsWith(".value")) {
++                    val name = key.removeSuffix(".value")
++                    fields[name] = FieldValue(
++                        value, values["$name.valid"] == "1",
++                        values["$name.source"].orEmpty(), values["$name.error"].orEmpty()
++                    )
++                }
++            }
++        }
++        current.set(Snapshot(line, pkg, stats, seq, ts, schema, values["uptime_ms"]?.toLongOrNull(), timestamp, fields))
++    }
++
++    fun latest(): Snapshot? {
++        val snap = current.get() ?: return null
++        val ts = snap.timestampMs ?: return null
++        if (System.currentTimeMillis() - ts > 5_000L) { current.compareAndSet(snap, null); return null }
++        return snap
+     }
+ 
+-    fun latest(): Snapshot? = current.get()
++    /** Per-consumer liveness. The root daemon never interprets an FPS target as a telemetry consumer. */
++    fun heartbeat(consumer: String) {
++        if (consumer !in setOf("fps", "battery")) return
++        val now = android.os.SystemClock.elapsedRealtime()
++        val previous = lastBeats[consumer] ?: 0L
++        if (now - previous < 5_000L) return
++        lastBeats[consumer] = now
++        val dir = directory ?: return
++        try {
++            val beat = File(dir, "$consumer.heartbeat")
++            beat.writeText(System.currentTimeMillis().toString())
++        } catch (_: Exception) { }
++    }
+ 
+-    /** Local app-owned heartbeat; the daemon checks this instead of requiring root polling. */
+-    fun heartbeat() {
++    fun heartbeatFpsTarget() {
+         val now = android.os.SystemClock.elapsedRealtime()
+-        if (now - lastBeat < 10_000L) return
+-        lastBeat = now
++        val previous = lastBeats["fps_target"] ?: 0L
++        if (now - previous < 5_000L) return
++        lastBeats["fps_target"] = now
+         val dir = directory ?: return
+-        try { File(dir, "client.heartbeat").writeText(now.toString()) } catch (_: Exception) { }
++        try { File(dir, "fps_target.heartbeat").writeText(System.currentTimeMillis().toString()) } catch (_: Exception) { }
++    }
++
++    fun stopConsumer(consumer: String) {
++        if (consumer !in setOf("fps", "battery")) return
++        lastBeats.remove(consumer)
++        val dir = directory ?: return
++        try { File(dir, "$consumer.heartbeat").delete() } catch (_: Exception) { }
++        if (consumer == "fps") {
++            lastBeats.remove("fps_target")
++            try { File(dir, "fps_target.heartbeat").delete() } catch (_: Exception) { }
++        }
+     }
+ 
+     @Synchronized
+@@ -82,6 +163,8 @@
+         observer?.stopWatching()
+         observer = null
+         directory = null
++        appContext = null
+         current.set(null)
++        lastBeats.clear()
+     }
+ }
+--- a/app/src/main/java/com/kynos88/rogbattery/FpsSession.kt
++++ b/app/src/main/java/com/kynos88/rogbattery/FpsSession.kt
+@@ -74,7 +74,7 @@
+     fun ensureRunning(context: Context, mode: String): Result<Unit> {
+         TelemetryIpc.start(context)
+         if (isRunning()) {
+-            val ipcReady = rootOut("cat $DIR/ipc.version 2>/dev/null")?.trim() == "1"
++            val ipcReady = rootOut("cat $DIR/ipc.version 2>/dev/null")?.trim() == "3"
+             if (ipcReady) return Result.success(Unit)
+             // Upgrade a daemon left running by Hotfix09: stop it cleanly so it restarts with IPC enabled.
+             rootOut(
+@@ -93,7 +93,7 @@
+ 
+     fun setTarget(pkg: String): Boolean {
+         val ok = (pkg == "auto" || pkg.matches(Regex("[A-Za-z0-9_.]+"))) &&
+-            rootOut("echo $pkg > $DIR/target_pkg.txt; touch $DIR/client.heartbeat") != null
++            rootOut("echo $pkg > $DIR/target_pkg.txt") != null
+         return ok
+     }
+ 
+@@ -116,22 +116,18 @@
+ 
+     // Snapshot FPS dibaca dari file IPC atomik. Tidak ada su -c atau RootShellSession di jalur polling.
+     fun readLatest(): FpsSnapshot? {
+-        TelemetryIpc.heartbeat()
++        TelemetryIpc.heartbeat("fps")
++        TelemetryIpc.heartbeatFpsTarget()
+         val snap = TelemetryIpc.latest() ?: return null
+         return FpsSnapshot(snap.line, snap.pkg, snap.statsDump, snap.seq, snap.tsMs)
+     }
+ 
+-    // Dipakai hanya saat UI ditutup total. [f]ps_daemon mencegah pkill mencocokkan shell pemanggil.
+-    fun kill() {
+-        rootOut(
+-            "pid=\$(cat $DIR/fps.txt.pid 2>/dev/null); " +
+-                "if [ -n \"\$pid\" ] && [ -r /proc/\$pid/cmdline ] && tr '\\000' ' ' < /proc/\$pid/cmdline | grep -q '[f]ps_daemon.sh'; then " +
+-                "kill -TERM \$pid 2>/dev/null; i=0; while [ \$i -lt 3 ] && [ -d /proc/\$pid ]; do sleep 1; i=\$((i+1)); done; " +
+-                "if [ -d /proc/\$pid ]; then kill -KILL \$pid 2>/dev/null; dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1; fi; fi; " +
+-                "rm -rf $DIR; echo DONE"
+-        )
+-        TelemetryIpc.stop()
++    /** Release only the FPS consumer. The daemon exits itself after every consumer lease expires. */
++    fun releaseConsumer() {
++        clearTarget()
++        TelemetryIpc.stopConsumer("fps")
+     }
++
+ }
+ 
+ // Satu sesi perekaman. Setiap tick daemon diproses oleh FpsCore.gate, lalu tiga hasil divalidasi terpisah:
+--- a/app/src/main/java/com/kynos88/rogbattery/FpsRecorderService.kt
++++ b/app/src/main/java/com/kynos88/rogbattery/FpsRecorderService.kt
+@@ -384,8 +384,7 @@
+             finishRecording() // X always finalizes/saves the active session first.
+             live = false
+             pollTask?.cancel(false)
+-            FpsDaemon.clearTarget()
+-            FpsDaemon.kill() // sends SIGTERM; daemon trap disables SurfaceFlinger timestats.
++            FpsDaemon.releaseConsumer()
+             main.post { stopSelf() }
+         }
+     }
+@@ -429,7 +428,7 @@
+         worker.shutdownNow()
+         try { panel?.let { window?.removeView(it) } } catch (_: Exception) { }
+         panel = null
+-        Thread { FpsDaemon.kill() }.start()
++        Thread { FpsDaemon.releaseConsumer() }.start()
+         super.onDestroy()
+     }
+ 
+--- a/app/src/main/java/com/kynos88/rogbattery/BatteryMonitorService.kt
++++ b/app/src/main/java/com/kynos88/rogbattery/BatteryMonitorService.kt
+@@ -49,6 +49,7 @@
+     }
+     private lateinit var handler: Handler
+     private var sampling = false
++    @Volatile private var telemetryDaemonReady = false
+ 
+     private val sampler = object : Runnable {
+         override fun run() {
+@@ -76,6 +77,9 @@
+             }
+         )
+         handler.post {
++            // Battery Monitor is an independent telemetry consumer; it must not depend on FPS HUD lifecycle.
++            telemetryDaemonReady = FpsDaemon.ensureRunning(this, "FULL").isSuccess
++            if (telemetryDaemonReady) TelemetryIpc.heartbeat("battery")
+             val interactive = (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+             monitorMetrics.onScreenChanged(interactive)
+         }
+@@ -88,7 +92,7 @@
+     ): Int {
+         if (intent?.action == ACTION_STOP) {
+             sampling = false
+-            handler.removeCallbacks(sampler)
++            handler.removeCallbacksAndMessages(null)
+             stopForeground(STOP_FOREGROUND_REMOVE)
+             stopSelf()
+             return START_NOT_STICKY
+@@ -96,7 +100,7 @@
+ 
+         if (!monitorPreferences.serviceEnabled) {
+             sampling = false
+-            handler.removeCallbacks(sampler)
++            handler.removeCallbacksAndMessages(null)
+             stopForeground(STOP_FOREGROUND_REMOVE)
+             stopSelf()
+             return START_NOT_STICKY
+@@ -462,6 +466,10 @@
+ 
+     private fun sampleBattery() {
+         try {
++            if (!telemetryDaemonReady) {
++                telemetryDaemonReady = FpsDaemon.ensureRunning(this, "FULL").isSuccess
++            }
++            if (telemetryDaemonReady) TelemetryIpc.heartbeat("battery")
+             val batteryIntent = registerReceiver(
+                 null,
+                 IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+@@ -653,11 +661,12 @@
+ 
+     override fun onDestroy() {
+         sampling = false
+-        handler.removeCallbacks(sampler)
++        handler.removeCallbacksAndMessages(null)
+         try {
+             unregisterReceiver(screenReceiver)
+         } catch (_: IllegalArgumentException) {
+         }
++        TelemetryIpc.stopConsumer("battery")
+         samplerThread.quitSafely()
+         super.onDestroy()
+     }
+--- a/app/src/main/java/com/kynos88/rogbattery/BatterySensorReader.kt
++++ b/app/src/main/java/com/kynos88/rogbattery/BatterySensorReader.kt
+@@ -133,22 +133,55 @@
+         val cached = cachedSnapshot
+         if (!forceRefresh && cached != null && now - cachedAtMs in 0 until SNAPSHOT_TTL_MS) return cached
+         val direct = readDirect(context, includeThermals = true)
+-        val needsRoot = direct == null || direct.level == null || direct.currentNowUa == null ||
+-            direct.voltageNowUv == null || direct.chargeCounterUah == null ||
+-            direct.chargeFullUah == null || direct.chargeFullDesignUah == null ||
+-            direct.batteryTempC == null || direct.cpuTempC == null || direct.gpuTempC == null || direct.status == null
++        // Prefer direct app-readable nodes; use the root daemon IPC snapshot as a shared fallback
++        // before launching the legacy root sampler. This keeps the battery/FPS telemetry window aligned.
++        val sharedIpc = readTelemetryIpc()
++        val preliminary = merge(direct, sharedIpc)
++        val needsRoot = preliminary.level == null || preliminary.currentNowUa == null ||
++            preliminary.voltageNowUv == null || preliminary.chargeCounterUah == null ||
++            preliminary.chargeFullUah == null || preliminary.chargeFullDesignUah == null ||
++            preliminary.batteryTempC == null || preliminary.cpuTempC == null || preliminary.gpuTempC == null || preliminary.status == null
+         val root = if (needsRoot && (forceRefresh || now - lastRootAt >= ROOT_MIN_INTERVAL_MS)) {
+             lastRootAt = now
+             RootShellSession.execute(ROOT_SCRIPT, ROOT_TIMEOUT_MS)?.let(::parse)
+         } else null
+         val platform = readBatteryManager(context)
+-        val merged = rememberStableCapacity(merge(merge(merge(merge(direct, root), platform), readSticky(context)), cachedSnapshot))
++        val merged = rememberStableCapacity(merge(merge(merge(merge(preliminary, root), platform), readSticky(context)), cachedSnapshot))
+         cachedSnapshot = merged
+         cachedAtMs = System.currentTimeMillis()
+         return merged
+     }
+ 
+ 
++    /** Converts a fresh schema-v2 root telemetry snapshot into the shared battery sensor model. */
++    private fun readTelemetryIpc(): BatterySensorSnapshot? {
++        val snapshot = TelemetryIpc.latest() ?: return null
++        if (snapshot.schema < 2) return null
++        val fields = snapshot.fields
++        fun number(name: String): Long? = fields[name]
++            ?.takeIf { it.valid }
++            ?.value?.toLongOrNull()
++        fun text(name: String): String? = fields[name]
++            ?.takeIf { it.valid }
++            ?.value?.takeIf { it.isNotBlank() }
++        val status = text("battery_status")
++        val current = number("battery_current_ua")
++        val average = number("battery_current_avg_ua")
++        return BatterySensorSnapshot(
++            level = number("battery_level")?.toInt()?.takeIf { it in 0..100 },
++            currentNowUa = normalizeCurrent(current, status, allowMilliHeuristic = false),
++            currentAvgUa = average,
++            voltageNowUv = number("battery_voltage_uv")?.takeIf { it in 2_500_000L..5_000_000L },
++            chargeCounterUah = number("battery_charge_counter_uah"),
++            chargeFullUah = number("battery_charge_full_uah")?.takeIf { it > 0L },
++            chargeFullDesignUah = number("battery_charge_design_uah")?.takeIf { it > 0L },
++            batteryTempC = number("battery_temp_deci_c")?.takeIf { it in 1L..800L }?.div(10.0),
++            cpuTempC = number("cpu_temp")?.takeIf { it in 1L..150L }?.toDouble(),
++            gpuTempC = number("gpu_temp")?.takeIf { it in 1L..150L }?.toDouble(),
++            status = status
++        ).takeIf { it.values().any { value -> value != null } }
++    }
++
+     /** Android API fallback is used only when higher-priority sysfs/root fields are absent. */
+     private fun readBatteryManager(context: Context?): BatterySensorSnapshot? {
+         context ?: return null
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -10,8 +10,8 @@
+         applicationId = "com.kynos88.rogbattery"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 92
+-        versionName = "0.3.9-dev72-v89.1-hotfix10-telemetry-ipc"
++        versionCode = 93
++        versionName = "0.3.9-dev73-v89.1-hotfix11-p1-p4-reconstructed"
+     }
+ 
+     buildTypes {
+--- a/build-termux.sh
++++ b/build-termux.sh
+@@ -14,13 +14,13 @@
+ if command -v apkanalyzer >/dev/null 2>&1; then
+   CODE="$(apkanalyzer manifest version-code "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
+   NAME="$(apkanalyzer manifest version-name "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
+-  [ "$CODE" = "92" ] || { echo "Version code salah: $CODE"; exit 1; }
+-  [ "$NAME" = "0.3.9-dev72-v89.1-hotfix10-telemetry-ipc" ] || { echo "Version name salah: $NAME"; exit 1; }
++  [ "$CODE" = "93" ] || { echo "Version code salah: $CODE"; exit 1; }
++  [ "$NAME" = "0.3.9-dev73-v89.1-hotfix11-p1-p4-reconstructed" ] || { echo "Version name salah: $NAME"; exit 1; }
+   echo "APK versionCode=$CODE versionName=$NAME"
+ fi
+ if command -v apksigner >/dev/null 2>&1; then apksigner verify --verbose "$APK"; fi
+ if [ -d /sdcard/Download ]; then
+-  cp "$APK" /sdcard/Download/rog-manager-v89.1-hotfix10-telemetry-ipc.apk
+-  echo 'Salinan: /sdcard/Download/rog-manager-v89.1-hotfix10-telemetry-ipc.apk'
+-  sha256sum /sdcard/Download/rog-manager-v89.1-hotfix10-telemetry-ipc.apk
++  cp "$APK" /sdcard/Download/rog-manager-v89.1-hotfix11-p1-p4-reconstructed.apk
++  echo 'Salinan: /sdcard/Download/rog-manager-v89.1-hotfix11-p1-p4-reconstructed.apk'
++  sha256sum /sdcard/Download/rog-manager-v89.1-hotfix11-p1-p4-reconstructed.apk
+ fi
+--- a/tests/fps/telemetry-ipc-contract.sh
++++ b/tests/fps/telemetry-ipc-contract.sh
+@@ -4,6 +4,7 @@
+ SESSION="$ROOT/app/src/main/java/com/kynos88/rogbattery/FpsSession.kt"
+ IPC="$ROOT/app/src/main/java/com/kynos88/rogbattery/TelemetryIpc.kt"
+ DAEMON="$ROOT/app/src/main/assets/fps/fps_daemon.sh"
++BATTERY_READER="$ROOT/app/src/main/java/com/kynos88/rogbattery/BatterySensorReader.kt"
+ pass=0; fail=0
+ ok(){ if [ "$1" = true ]; then echo "PASS $2"; pass=$((pass+1)); else echo "FAIL $2"; fail=$((fail+1)); fi; }
+ read_block="$(sed -n '/fun readLatest(): FpsSnapshot? {/,/^    }/p' "$SESSION")"
+@@ -14,5 +15,20 @@
+ ok "$(grep -q 'chmod 0644' "$DAEMON" && grep -q 'chown.*IPC_UID' "$DAEMON" && echo true || echo false)" "daemon sets app-readable permissions and app ownership"
+ ok "$(grep -q 'telemetry.state.tmp' "$DAEMON" && grep -q 'mv -f.*telemetry.state' "$DAEMON" && echo true || echo false)" "telemetry snapshot uses temp file and atomic rename"
+ ok "$(grep -q 'ROG_TELEMETRY_IPC' "$DAEMON" && grep -q 'ipc.version' "$DAEMON" && echo true || echo false)" "daemon advertises IPC-capable runtime"
++# Independent consumer leases and target lease (P4).
++BATTERY="$ROOT/app/src/main/java/com/kynos88/rogbattery/BatteryMonitorService.kt"
++RECORDER="$ROOT/app/src/main/java/com/kynos88/rogbattery/FpsRecorderService.kt"
++SESSION="$ROOT/app/src/main/java/com/kynos88/rogbattery/FpsSession.kt"
++ok "$(grep -q 'heartbeat(consumer: String)' "$IPC" && grep -q 'heartbeatFpsTarget' "$IPC" && grep -q 'stopConsumer' "$IPC" && echo true || echo false)" "separate app-owned heartbeat APIs exist"
++ok "$(grep -q 'TelemetryIpc.heartbeat(\"battery\")' "$BATTERY" && grep -q 'FpsDaemon.ensureRunning' "$BATTERY" && grep -q 'stopConsumer(\"battery\")' "$BATTERY" && echo true || echo false)" "Battery Monitor registers/releases lease and cancels pending lifecycle work"
++ok "$(grep -q 'TelemetryIpc.heartbeat(\"fps\")' "$SESSION" && grep -q 'heartbeatFpsTarget' "$SESSION" && echo true || echo false)" "FPS consumer and FPS target renew independently"
++ok "$(grep -q 'releaseConsumer' "$RECORDER" && ! grep -q 'FpsDaemon.kill' "$RECORDER" && echo true || echo false)" "closing FPS HUD no longer kills shared telemetry daemon"
++ok "$(grep -q 'battery.heartbeat' "$DAEMON" && grep -q 'fps.heartbeat' "$DAEMON" && grep -q 'fps_target.heartbeat' "$DAEMON" && echo true || echo false)" "daemon distinguishes consumer leases from FPS target lease"
++ok "$(grep -qF "printf '3\\n'" "$DAEMON" && grep -q '== \"3\"' "$SESSION" && echo true || echo false)" "IPC lifecycle protocol is versioned as v3 (schema v2 payload)"
++
++ok "$(grep -q 'schema=2' "$DAEMON" && grep -q 'end_marker=ROG_TELEMETRY_END' "$DAEMON" && grep -q 'timestamp_ms' "$DAEMON" && grep -q 'uptime_ms' "$DAEMON" && echo true || echo false)" "schema-v2 snapshot carries sequence, clocks and end marker"
++ok "$(grep -q 'end_marker' "$IPC" && grep -q 'timestamp_ms' "$IPC" && grep -q 'now - ts > 5_000L' "$IPC" || grep -q 'now - timestamp > 5_000L' "$IPC" && echo true || echo false)" "reader rejects incomplete and stale snapshots"
++ok "$(grep -q 'field battery_current_ua' "$DAEMON" && grep -q 'field battery_voltage_uv' "$DAEMON" && grep -q 'field battery_charge_counter_uah' "$DAEMON" && grep -q 'read_node()' "$DAEMON" && echo true || echo false)" "sysfs battery producer exports current, voltage and charge counter"
++ok "$(grep -q 'readTelemetryIpc()' "$BATTERY_READER" && grep -q 'TelemetryIpc.latest()' "$BATTERY_READER" && grep -q 'val preliminary = merge(direct, sharedIpc)' "$BATTERY_READER" && echo true || echo false)" "BatterySensorReader consumes fresh IPC fields as a fallback before legacy root sampling"
+ echo "RESULT PASS=$pass FAIL=$fail"
+ [ "$fail" -eq 0 ]
+--- a/tests/fps/daemon-tick-test.sh
++++ b/tests/fps/daemon-tick-test.sh
+@@ -59,8 +59,12 @@
+ run_daemon(){
+   local w="$1" target="$2" mode="$3" secs="$4" sample="$5"
+   mkdir -p "$w"; cd "$w"
+-  echo "$mode" > mode.txt; echo "$target" > target_pkg.txt; touch client.heartbeat running.flag
+-  PATH="${BINDIR:-$BIN}:$PATH" ROG_TELEMETRY_IPC="${IPC_DIR:-}" ROG_TELEMETRY_UID="${IPC_UID:-}" sh "$DAEMON" "$w" >/dev/null 2>&1 &
++  local ipc="${IPC_DIR:-$w/ipc}"
++  mkdir -p "$ipc"
++  echo "$mode" > mode.txt
++  [ -z "$target" ] || echo "$target" > target_pkg.txt
++  touch "$ipc/fps.heartbeat" "$ipc/fps_target.heartbeat" running.flag
++  PATH="${BINDIR:-$BIN}:$PATH" ROG_TELEMETRY_IPC="$ipc" ROG_TELEMETRY_UID="${IPC_UID:-$(id -u)}" sh "$DAEMON" "$w" >/dev/null 2>&1 &
+   local pid=$!
+   : > "$sample"; : > "$sample.hdr"; : > "$sample.cnt"
+   local end=$((SECONDS + secs))
+@@ -79,6 +83,9 @@
+     sleep "${SAMPLE_SLEEP:-0.2}"
+   done
+   rm -f running.flag
++  for _ in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
++  # Bounded cleanup prevents a hung fake shell child from stalling the entire audit run.
++  kill -TERM "$pid" 2>/dev/null || true
+   wait "$pid" 2>/dev/null || true
+   cd "$ROOT"
+ }
+@@ -177,5 +184,40 @@
+ ipc_owner="$([ -f "$state" ] && [ "$(stat -c %u "$state")" = "$(id -u)" ] && echo true || echo false)"
+ ok "$ipc_owner" "IPC: snapshot is owned by the app uid"
+ 
++# ---- Battery-only consumer: daemon remains active without FPS target or SurfaceFlinger work ----
++WB="$TMP/w_battery_only"; mkdir -p "$WB/ipc"; echo FULL > "$WB/mode.txt"
++touch "$WB/ipc/battery.heartbeat" "$WB/running.flag"
++PATH="$BIN:$PATH" ROG_TELEMETRY_IPC="$WB/ipc" ROG_TELEMETRY_UID="$(id -u)" sh "$DAEMON" "$WB" >/dev/null 2>&1 & BPID=$!
++sleep 1
++battery_seq1=$(sed -n 's/^fps_tick=\([0-9][0-9]*\).*/\1/p' "$WB/ipc/telemetry.state" 2>/dev/null)
++sleep 2
++battery_seq2=$(sed -n 's/^fps_tick=\([0-9][0-9]*\).*/\1/p' "$WB/ipc/telemetry.state" 2>/dev/null)
++battery_alive="$(kill -0 "$BPID" 2>/dev/null && echo true || echo false)"
++ok "$([ -n "$battery_seq1" ] && [ -n "$battery_seq2" ] && [ "$battery_seq2" -gt "$battery_seq1" ] && echo true || echo false)" "battery-only: telemetry snapshots advance with no FPS target (seq=$battery_seq1->$battery_seq2)"
++ok "$battery_alive" "battery-only: daemon remains alive while battery consumer lease is fresh"
++rm -f "$WB/ipc/battery.heartbeat" "$WB/running.flag"
++for _ in 1 2 3 4 5; do kill -0 "$BPID" 2>/dev/null || break; sleep 1; done
++kill -TERM "$BPID" 2>/dev/null || true; wait "$BPID" 2>/dev/null || true
++
++# ---- Expired FPS target must not terminate a still-live battery consumer ----------------------
++WR="$TMP/w_stale_target"; mkdir -p "$WR/ipc"; echo FULL > "$WR/mode.txt"
++echo com.test.game > "$WR/target_pkg.txt"
++touch "$WR/ipc/battery.heartbeat" "$WR/running.flag"
++# A deliberately old target lease; consumer heartbeat remains fresh.
++touch -d '2 minutes ago' "$WR/ipc/fps_target.heartbeat"
++PATH="$BIN:$PATH" ROG_TELEMETRY_IPC="$WR/ipc" ROG_TELEMETRY_UID="$(id -u)" sh "$DAEMON" "$WR" >/dev/null 2>&1 & RPID=$!
++sleep 2
++stale_target_cleared="$([ ! -e "$WR/target_pkg.txt" ] && echo true || echo false)"
++rooted_consumer_alive="$(kill -0 "$RPID" 2>/dev/null && echo true || echo false)"
++ok "$stale_target_cleared" "stale FPS target: daemon clears expired target lease"
++ok "$rooted_consumer_alive" "stale FPS target: daemon stays alive for battery consumer"
++rm -f "$WR/ipc/battery.heartbeat" "$WR/running.flag"
++for _ in 1 2 3 4 5; do kill -0 "$RPID" 2>/dev/null || break; sleep 1; done
++kill -TERM "$RPID" 2>/dev/null || true; wait "$RPID" 2>/dev/null || true
++
++# ---- Consumer and target heartbeat are separate protocol fields ------------------------------
++contract_ok="$([ -f "$IPC" ] 2>/dev/null || true)"
++ok "$(grep -q 'battery.heartbeat' "$DAEMON" && grep -q 'fps.heartbeat' "$DAEMON" && grep -q 'fps_target.heartbeat' "$DAEMON" && ! grep -q 'client.heartbeat' "$DAEMON" && echo true || echo false)" "lifecycle: consumer leases and FPS target lease are independent"
++
+ echo "RESULT PASS=$pass FAIL=$fail"
+ (( fail == 0 ))

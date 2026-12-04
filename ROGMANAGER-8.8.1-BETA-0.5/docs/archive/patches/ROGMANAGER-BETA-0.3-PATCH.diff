@@ -1,0 +1,365 @@
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/CHANGELOG-BETA-0.3-PATCHES-ID.md /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/CHANGELOG-BETA-0.3-PATCHES-ID.md
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/CHANGELOG-BETA-0.3-PATCHES-ID.md	1970-01-01 00:00:00.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/CHANGELOG-BETA-0.3-PATCHES-ID.md	2026-12-02 04:27:37.576406848 +0000
+@@ -0,0 +1,19 @@
++# ROG MANAGER 8.8.1 Beta-0.3 — Patch Notes (Draft)
++
++Source changes prepared from Beta-0.2 based on device findings.
++
++## Fixes and changes
++- Remove Profile: default MLBB profile is seeded only once; profile key operations use literal key matching; backend confirms deletion before returning success.
++- ROG Mode QS: show a success toast only after the requested mode is read back as active; retain failure feedback.
++- QS FPS tile: renamed to FPS OVERLAY; toggles the existing live overlay only and does not start/stop recording or create FPS History sessions.
++- QS icons: replace clock/gallery artwork with mode/performance and FPS HUD artwork.
++- Temperature summaries: remove duplicated NOW from CPU/GPU statistics in Battery and ROG views; keep current CPU/GPU readings in their separate live summary.
++
++## Validation status
++- Profile shell regression test: PASS.
++- Shell syntax checks: PASS.
++- QS icon XML parsing: PASS.
++- Android Kotlin/Gradle build: NOT RUN in this environment.
++- Device runtime tests: PENDING.
++
++This source patch is not a verified APK release.
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/build.gradle.kts /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/build.gradle.kts
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/build.gradle.kts	2026-12-01 04:04:51.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/build.gradle.kts	2026-12-02 04:27:37.575892237 +0000
+@@ -10,8 +10,8 @@
+         applicationId = "com.kynos88.rog"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 887
+-        versionName = "8.8.1 Beta-0.2"
++        versionCode = 888
++        versionName = "8.8.1 Beta-0.3"
+     }
+ 
+     buildTypes {
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/AndroidManifest.xml /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/AndroidManifest.xml
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/AndroidManifest.xml	2026-11-30 15:44:36.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/AndroidManifest.xml	2026-12-02 04:27:37.570501141 +0000
+@@ -69,7 +69,7 @@
+         </service>
+         <service
+             android:name=".FpsRecordTileService"
+-            android:label="FPS RECORD"
++            android:label="FPS OVERLAY"
+             android:icon="@drawable/ic_qs_fps"
+             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+             android:exported="true">
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/assets/payload/rog/backend.sh /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/assets/payload/rog/backend.sh
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/assets/payload/rog/backend.sh	2026-11-30 21:13:31.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/assets/payload/rog/backend.sh	2026-12-02 04:27:13.326472118 +0000
+@@ -429,8 +429,15 @@
+ 
+     profile_del)
+         if ! valid_pkg "$2"; then echo "ERR|bad_pkg"; exit 0; fi
+-        prof_set "$2" ""
+-        echo "OK|$2"
++        if ! prof_set "$2" ""; then
++            echo "ERR|profile_delete_write_failed"
++            exit 0
++        fi
++        if awk -F= -v key="$2" '$1 == key { found=1 } END { exit found ? 0 : 1 }' "$PROF" 2>/dev/null; then
++            echo "ERR|profile_delete_not_confirmed"
++        else
++            echo "OK|$2"
++        fi
+         ;;
+ 
+     open_url)
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/assets/payload/rog/game_lib.sh /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/assets/payload/rog/game_lib.sh
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/assets/payload/rog/game_lib.sh	2026-11-30 15:44:36.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/assets/payload/rog/game_lib.sh	2026-12-02 04:27:03.132110926 +0000
+@@ -119,18 +119,21 @@
+     case "$(tr -d '\r\n ' < "$DATA/current_mode" 2>/dev/null)" in gaming|balance|battery) ;; *) echo balance > "$DATA/current_mode" ;; esac
+     [ -s "$DATA/lang" ] || echo en > "$DATA/lang"
+     [ -f "$DATA/app_profiles" ] || : > "$DATA/app_profiles"
+-    # Add missing defaults individually: preserve every explicit user choice,
+-    # while ensuring the requested MLBB profile is present in non-empty files too.
++    # Keep configuration defaults idempotent. Seed the bundled MLBB profile
++    # only once; never recreate a profile that the user intentionally removed.
+     _prof_tmp="$PROF.defaults.$$"
+     cp -p "$PROF" "$_prof_tmp" 2>/dev/null || : > "$_prof_tmp"
+-    grep -q '^ON=' "$PROF" 2>/dev/null || echo 'ON=1' >> "$_prof_tmp"
+-    grep -q '^DEFAULT=' "$PROF" 2>/dev/null || echo 'DEFAULT=off' >> "$_prof_tmp"
++    grep -q '^ON=' "$_prof_tmp" 2>/dev/null || echo 'ON=1' >> "$_prof_tmp"
++    grep -q '^DEFAULT=' "$_prof_tmp" 2>/dev/null || echo 'DEFAULT=off' >> "$_prof_tmp"
+     if ! grep -q '^RESTORE=' "$_prof_tmp" 2>/dev/null; then
+         _legacy_restore=$(sed -n 's/^SYS=//p' "$_prof_tmp" 2>/dev/null | tail -n 1 | tr -d '\r\n ')
+         case "$_legacy_restore" in battery|balance|gaming) echo "RESTORE=$_legacy_restore" >> "$_prof_tmp" ;; *) echo 'RESTORE=balance' >> "$_prof_tmp" ;; esac
+     fi
+-    grep -q '^com.mobile.legends=' "$PROF" 2>/dev/null || echo 'com.mobile.legends=gaming' >> "$_prof_tmp"
+-    grep -q '^TOAST=' "$PROF" 2>/dev/null || echo 'TOAST=1' >> "$_prof_tmp"
++    grep -q '^TOAST=' "$_prof_tmp" 2>/dev/null || echo 'TOAST=1' >> "$_prof_tmp"
++    if [ ! -e "$DATA/.profile_defaults_initialized" ]; then
++        grep -q '^com\.mobile\.legends=' "$_prof_tmp" 2>/dev/null || echo 'com.mobile.legends=gaming' >> "$_prof_tmp"
++        : > "$DATA/.profile_defaults_initialized"
++    fi
+     mv "$_prof_tmp" "$PROF" 2>/dev/null
+     chmod 600 "$PROF" 2>/dev/null
+     _MIG_PID=$(cat "$_MIG_OWN" 2>/dev/null)
+@@ -163,14 +166,16 @@
+ L() { if [ "$(getlang)" = "id" ]; then echo "${2:-$1}"; else echo "$1"; fi; }
+ 
+ prof_get() {
+-    v=$(sed -n "s/^$1=//p" "$PROF" 2>/dev/null | tail -n 1 | tr -d '\r\n ')
++    v=$(awk -F= -v key="$1" '$1 == key { value=substr($0, index($0, "=")+1) } END { if (value != "") print value }' "$PROF" 2>/dev/null | tr -d '\r\n ')
+     [ -n "$v" ] && echo "$v" || echo "$2"
+ }
+ prof_set() {
+     touch "$PROF" 2>/dev/null
+-    grep -v "^$1=" "$PROF" 2>/dev/null > "$PROF.tmp"
+-    [ -n "$2" ] && echo "$1=$2" >> "$PROF.tmp"
+-    mv "$PROF.tmp" "$PROF"
++    _prof_set_tmp="$PROF.tmp.$$"
++    awk -F= -v key="$1" '$1 != key' "$PROF" 2>/dev/null > "$_prof_set_tmp" || return 1
++    [ -n "$2" ] && printf '%s=%s\n' "$1" "$2" >> "$_prof_set_tmp"
++    chmod 600 "$_prof_set_tmp" 2>/dev/null
++    mv -f "$_prof_set_tmp" "$PROF"
+ }
+ valid_pkg() {
+     case "$1" in ""|*[!A-Za-z0-9._]*) return 1 ;; *.*) return 0 ;; *) return 1 ;; esac
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/FpsRecordTileService.kt /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/FpsRecordTileService.kt
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/FpsRecordTileService.kt	2026-11-30 15:44:36.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/FpsRecordTileService.kt	2026-12-02 04:27:03.132612532 +0000
+@@ -5,29 +5,32 @@
+ import android.service.quicksettings.TileService
+ import android.os.Build
+ 
+-/** Dedicated QS shortcut toggles FPS session recording without exposing overlay controls. */
++/** QS shortcut toggles the existing live FPS overlay only; it never starts a recording. */
+ class FpsRecordTileService : TileService() {
+     private fun render() {
+-        val recording = getSharedPreferences("rog_fps_overlay", MODE_PRIVATE).getBoolean("tile_recording", false)
++        val visible = getSharedPreferences("rog_fps_overlay", MODE_PRIVATE)
++            .getBoolean("manual_overlay_visible", FpsRecorderService.isOverlayActive)
+         qsTile?.apply {
+-            label = "FPS RECORD"
+-            subtitle = if (recording) "Recording · Tap to stop" else "Tap to record"
+-            state = if (recording) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+-            contentDescription = if (recording) "FPS recording active. Tap to stop." else "FPS recording stopped. Tap to start."
++            label = "FPS OVERLAY"
++            subtitle = if (visible) "Tap to hide" else "Tap to show"
++            state = if (visible) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
++            contentDescription = if (visible) "FPS overlay visible. Tap to hide." else "FPS overlay hidden. Tap to show."
+             updateTile()
+         }
+     }
++
+     override fun onStartListening() { super.onStartListening(); render() }
++
+     override fun onClick() {
+         super.onClick()
+         try {
+-            val intent = Intent(this, FpsRecorderService::class.java).setAction(FpsRecorderService.ACTION_TILE_TOGGLE)
++            val intent = Intent(this, FpsRecorderService::class.java)
++                .setAction(FpsRecorderService.ACTION_TILE_TOGGLE)
+             if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+-            // State is refreshed again by the service when the recording gate changes.
+             qsTile?.state = Tile.STATE_UNAVAILABLE
+             qsTile?.updateTile()
+         } catch (e: Exception) {
+-            android.widget.Toast.makeText(this, "Unable to toggle FPS recording: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
++            android.widget.Toast.makeText(this, "Unable to toggle FPS overlay: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+         }
+     }
+ }
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/FpsRecorderService.kt /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/FpsRecorderService.kt
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/FpsRecorderService.kt	2026-11-30 15:44:36.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/FpsRecorderService.kt	2026-12-02 04:27:56.166572637 +0000
+@@ -91,6 +91,8 @@
+             closeButton = null
+             statusDot = null
+             isOverlayActive = false
++            if (!autoOverlayMode) overlayPrefs.edit().putBoolean("manual_overlay_visible", false).apply()
++            refreshFpsTile()
+         }
+     }
+ 
+@@ -419,6 +421,8 @@
+             window?.addView(pill, params)
+             panel = pill
+             isOverlayActive = true
++            if (!autoOverlayMode) overlayPrefs.edit().putBoolean("manual_overlay_visible", true).apply()
++            refreshFpsTile()
+         } catch (_: Exception) { }
+     }
+ 
+@@ -484,6 +488,8 @@
+             if (autoOverlayMode) overlayPrefs.edit().putBoolean("auto_overlay_enabled", false).apply()
+             autoOverlayMode = false
+             isAutoMonitorRunning = false
++            overlayPrefs.edit().putBoolean("manual_overlay_visible", false).apply()
++            refreshFpsTile()
+             live = false
+             pollTask?.cancel(false)
+             FpsDaemon.releaseConsumer()
+@@ -549,6 +555,8 @@
+             ACTION_AUTO_MONITOR -> {
+                 autoOverlayMode = true
+                 isAutoMonitorRunning = true
++                overlayPrefs.edit().putBoolean("manual_overlay_visible", false).apply()
++                refreshFpsTile()
+                 if (initialized) {
+                     worker.execute { FpsDaemon.setTarget("auto") }
+                     hideOverlay()
+@@ -556,11 +564,21 @@
+                 updateNotification("Automatic overlay monitoring enabled")
+             }
+             ACTION_TILE_TOGGLE -> {
+-                if (gate.isActive()) requestStopRecording() else {
+-                    // A QS tap may be the first launch after boot; initialize the daemon
+-                    // without showing the manual bubble, then queue the recording start.
+-                    if (!initialized) initializeMonitor(showManualOverlay = false)
+-                    requestStartRecording()
++                // QS is strictly an overlay visibility shortcut. It must never
++                // start/stop a recording or create an FPS history session.
++                autoOverlayMode = false
++                autoOverlayVisible = false
++                if (overlayPrefs.getBoolean("manual_overlay_visible", false) || isOverlayActive) {
++                    hideOverlay()
++                    updateNotification("FPS overlay hidden")
++                } else if (!Settings.canDrawOverlays(this)) {
++                    overlayPrefs.edit().putBoolean("manual_overlay_visible", false).apply()
++                    Toast.makeText(this, "Allow display over other apps to show FPS overlay", Toast.LENGTH_LONG).show()
++                    refreshFpsTile()
++                } else {
++                    if (!initialized) initializeMonitor(showManualOverlay = true)
++                    else main.post { showOverlay() }
++                    updateNotification("FPS overlay visible · Recording off")
+                 }
+             }
+             ACTION_DISABLE_AUTO_MONITOR -> {
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/MainActivity.kt /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/MainActivity.kt
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/MainActivity.kt	2026-12-01 04:08:58.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/MainActivity.kt	2026-12-02 04:27:48.176200141 +0000
+@@ -3740,15 +3740,15 @@
+     }
+ 
+     private fun formatThermalRange(range: ThermalRange?): String {
+-        if (range == null) return "NOW — · MIN — · AVG — · MAX —"
+-        return "NOW ${formatTemperature(range.nowC)} · MIN ${formatTemperature(range.minC)} · " +
++        if (range == null) return "MIN — · AVG — · MAX —"
++        return "MIN ${formatTemperature(range.minC)} · " +
+             "AVG ${formatTemperature(range.avgC)} · MAX ${formatTemperature(range.maxC)}"
+     }
+ 
+     private fun refreshRogTemperatureStats() {
+         if (!::rogStatus.isInitialized || rogStatus.text.isNullOrBlank()) return
+         val current = rogStatus.text.toString()
+-        if (!current.contains("CPU Temp ·") && !current.contains("GPU Temp ·")) return
++        if (!current.contains("\nCPU MIN ") && !current.contains("\nGPU MIN ") && !current.contains("CPU Temp ·") && !current.contains("GPU Temp ·")) return
+         val sensors = latestSensors
+         val battery = sensors.batteryTempC?.let { formatTemperature(it) } ?: "—"
+         val cpu = latestThermals.cpu?.nowC?.let { formatTemperature(it) } ?: "—"
+@@ -3756,8 +3756,8 @@
+         val updated = current.lineSequence().map { line ->
+             when {
+                 line.startsWith("Battery ") && line.contains("CPU ") && line.contains("GPU ") -> "Battery $battery  ·  CPU $cpu  ·  GPU $gpu"
+-                line.startsWith("CPU Temp ·") -> "CPU Temp · ${formatThermalRange(latestThermals.cpu)}"
+-                line.startsWith("GPU Temp ·") -> "GPU Temp · ${formatThermalRange(latestThermals.gpu)}"
++                line.startsWith("CPU MIN ") || line.startsWith("CPU Temp ·") -> "CPU ${formatThermalRange(latestThermals.cpu)}"
++                line.startsWith("GPU MIN ") || line.startsWith("GPU Temp ·") -> "GPU ${formatThermalRange(latestThermals.gpu)}"
+                 else -> line
+             }
+         }.joinToString("\n")
+@@ -3802,8 +3802,8 @@
+             "CPU: $cpuActual\n" +
+             "GPU: $gpuActual\n" +
+             "$temp\n" +
+-            "CPU Temp · ${formatThermalRange(latestThermals.cpu)}\n" +
+-            "GPU Temp · ${formatThermalRange(latestThermals.gpu)}\n" +
++            "CPU ${formatThermalRange(latestThermals.cpu)}\n" +
++            "GPU ${formatThermalRange(latestThermals.gpu)}\n" +
+             "GPU governor remains dynamic."
+         )
+     }
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/RogModeTileService.kt /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/RogModeTileService.kt
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/RogModeTileService.kt	2026-11-30 15:44:36.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/RogModeTileService.kt	2026-12-02 04:27:03.132446492 +0000
+@@ -44,7 +44,11 @@
+             val actual = try { readMode() } catch (_: Exception) { current }
+             mainExecutor.execute {
+                 render(actual)
+-                if (code != 0) android.widget.Toast.makeText(this, "ROG mode failed: ${output.take(120)}", android.widget.Toast.LENGTH_LONG).show()
++                if (code == 0 && actual == next) {
++                    android.widget.Toast.makeText(this, "ROG Mode: ${actual.uppercase()}", android.widget.Toast.LENGTH_SHORT).show()
++                } else {
++                    android.widget.Toast.makeText(this, "ROG mode failed: ${output.take(120).ifBlank { "Mode change was not confirmed" }}", android.widget.Toast.LENGTH_LONG).show()
++                }
+             }
+         }
+     }
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/TemperatureStatsStore.kt /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/TemperatureStatsStore.kt
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/TemperatureStatsStore.kt	2026-12-01 04:05:33.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/java/com/kynos88/rogbattery/TemperatureStatsStore.kt	2026-12-02 04:27:03.136126341 +0000
+@@ -37,13 +37,13 @@
+     }
+ 
+     fun formatSnapshot(context: Context, range: ThermalRange?): String {
+-        if (range == null) return "NOW — · MIN — · AVG — · MAX —"
++        if (range == null) return "MIN — · AVG — · MAX —"
+         fun f(value: Double): String {
+             val fahrenheit = TemperatureUnit.isFahrenheit(context)
+             val shown = if (fahrenheit) value * 9.0 / 5.0 + 32.0 else value
+             return String.format(Locale.US, "%.1f°%s", shown, if (fahrenheit) "F" else "C")
+         }
+-        return "NOW ${f(range.nowC)} · MIN ${f(range.minC)} · AVG ${f(range.avgC)} · MAX ${f(range.maxC)}"
++        return "MIN ${f(range.minC)} · AVG ${f(range.avgC)} · MAX ${f(range.maxC)}"
+     }
+ 
+     fun format(context: Context, prefix: String): String {
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/res/drawable/ic_qs_fps.xml /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/res/drawable/ic_qs_fps.xml
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/res/drawable/ic_qs_fps.xml	2026-11-30 15:44:36.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/res/drawable/ic_qs_fps.xml	2026-12-02 04:27:13.327173147 +0000
+@@ -1 +1,3 @@
+-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFFFF" android:pathData="M4,4h16v16H4zM6,6v12h12V6zM8,14l2.5,-3l2,2l3.5,-4v7H8z"/></vector>
+\ No newline at end of file
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#FFFFFFFF" android:pathData="M4,4h16a2,2 0,0 1,2 2v12a2,2 0,0 1,-2 2H4a2,2 0,0 1,-2 -2V6a2,2 0,0 1,2 -2zM6,7v10h2v-4h3v-2H8V9h4V7zM13,7v10h2v-3h2a3.5,3.5 0,0 0,0 -7h-4zM15,9h2a1.5,1.5 0,0 1,0 3h-2z"/>
++</vector>
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/res/drawable/ic_qs_mode.xml /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/res/drawable/ic_qs_mode.xml
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/res/drawable/ic_qs_mode.xml	2026-11-30 15:44:36.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/app/src/main/res/drawable/ic_qs_mode.xml	2026-12-02 04:27:13.327043465 +0000
+@@ -1 +1,3 @@
+-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFFFF" android:pathData="M12,2a10,10 0,1 0,0 20a10,10 0,0 0,0 -20M12,5a7,7 0,1 1,0 14a7,7 0,0 1,0 -14M11,7h2v5l4,2l-1,1.7l-5,-2.7z"/></vector>
+\ No newline at end of file
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#FFFFFFFF" android:pathData="M12,3a9,9 0,1 0,9 9h-2a7,7 0,1 1,-7 -7V3zM14,2.1v7.8h7.8A9,9 0,0 0,14 2.1zM11,13l6,-4l-3,7h-6z"/>
++</vector>
+diff -ruN /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/tests/rog/profile-delete-regression.sh /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/tests/rog/profile-delete-regression.sh
+--- /mnt/data/rog-beta02-baseline/ROGMANAGER-8.8.1-BETA-0.2/tests/rog/profile-delete-regression.sh	1970-01-01 00:00:00.000000000 +0000
++++ /mnt/data/rog-beta02-work/ROGMANAGER-8.8.1-BETA-0.2/tests/rog/profile-delete-regression.sh	2026-12-02 04:27:22.471293878 +0000
+@@ -0,0 +1,31 @@
++#!/system/bin/sh
++# Host/Termux-compatible regression test for profile persistence and literal keys.
++set -eu
++ROOT=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
++LIB="$ROOT/app/src/main/assets/payload/rog/game_lib.sh"
++TMP=${TMPDIR:-/tmp}/rog-profile-test.$$
++trap 'rm -rf "$TMP"' EXIT INT TERM
++mkdir -p "$TMP/mod/config"
++MODDIR="$TMP/mod"
++ANYMORE_DATA="$TMP/no-legacy"
++export MODDIR ANYMORE_DATA
++. "$LIB"
++
++game_ensure_data
++# First initialization seeds the bundled default.
++grep -qx 'com.mobile.legends=gaming' "$PROF"
++# A similarly-shaped package key must not be removed by regex matching.
++printf '%s\n' 'comXmobileYlegends=balance' >> "$PROF"
++prof_set com.mobile.legends ""
++! grep -q '^com\.mobile\.legends=' "$PROF"
++grep -qx 'comXmobileYlegends=balance' "$PROF"
++# Re-running initialization must not recreate the deliberately deleted default.
++game_ensure_data
++! grep -q '^com\.mobile\.legends=' "$PROF"
++grep -qx 'comXmobileYlegends=balance' "$PROF"
++# Exact-key update must preserve unrelated keys and update only the requested key.
++prof_set com.example.game gaming
++prof_set com.example.game battery
++grep -qx 'com.example.game=battery' "$PROF"
++[ "$(grep -c '^com\.example\.game=' "$PROF")" -eq 1 ]
++echo 'PASS: default seed is one-time; deleted profile stays deleted; package keys are literal.'

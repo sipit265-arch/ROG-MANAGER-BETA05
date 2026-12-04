@@ -1,0 +1,21 @@
+ROG MANAGER 0.3.9-dev7 — PATCH 18
+
+Battery History sekarang menyimpan metrik per sesi Discharging:
+- Active drain (%/h)
+- Idle drain (%/h)
+- Screen-Off
+- Deep sleep
+- Awake
+- Data lama (sebelum patch) tetap terbaca; metrik yang sebelumnya tidak pernah disimpan ditampilkan 0%/h / 0.
+
+Implementasi memakai snapshot BatteryMonitorMetrics yang sudah diambil oleh BatteryMonitorService pada HandlerThread. Tidak menambah polling atau pembacaan sensor. Baseline diambil saat sesi dimulai, lalu delta disimpan ketika sesi selesai. Riwayat tetap maksimal 30 sesi.
+
+Versi: versionCode 18, versionName 0.3.9-dev7.
+Build Android belum dapat diverifikasi di lingkungan ini karena Android SDK 36 dan Gradle tidak tersedia.
+
+
+PATCH19 — FCC UI/backend alignment
+- Preset FCC diselaraskan ke 2500–6000 mA dengan langkah 500 mA.
+- Validasi input menolak nilai di luar rentang dan nilai yang bukan kelipatan 500 mA dari 2500.
+- Kontrol Smart Fast Charging dan Proteksi Suhu dihapus dari UI; Charge Limit dan kapasitas statistik tetap dipertahankan.
+- Catatan: APK belum dibangun; perubahan ini ada pada source Kotlin dan perlu build Android sebelum dipasang.

@@ -1,0 +1,17 @@
+ROG MANAGER 8.8.1 Beta-0.1 — BUILD STATUS
+
+APK display version: 8.8.1 Beta-0.1
+APK package: com.kynos88.rog
+APK versionCode: 886
+KernelSU module display version: 8.8.1 Beta-0.1
+KernelSU module ID: rog_manager_aio
+KernelSU module versionCode: 455
+FC payload version: 31
+AIO stage version: 31
+
+The APK and AIO must always use the same display version. Platform-specific version codes remain independent and monotonic. The current AIO source archive is NOT INSTALLABLE because its embedded APK is still HF5 versionCode 885. Build this APK, replace the embedded APK, verify package/version/signature/hash, and rebuild the AIO ZIP before flashing.
+
+Build command: bash build-termux.sh
+Expected output: /sdcard/Download/ROGMANAGER-8.8.1-BETA-0.1.apk
+
+Build, device runtime, reboot-under-HOLD, and on-device uninstall/rollback have not been verified by the source-only audit. See README.md and TEST-REPORT-BETA-0.1.md.

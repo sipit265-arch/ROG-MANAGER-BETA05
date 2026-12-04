@@ -1,0 +1,14 @@
+ROG MANAGER 8.8.1 Beta HF2 source patch validation
+
+CPU frequency selection: 6/6 PASS
+UI regression audit: 14/14 PASS
+Header/welcome audit: 10/10 PASS
+Merged dashboard audit: 20/20 PASS
+Debug report contract: 14/14 PASS
+HF2 targeted fix audit: 11/11 PASS
+Shell syntax: 61 scripts PASS
+RAM percentage complement: 5/5 PASS
+
+Full Gradle/Android SDK build: NOT RUN (Gradle and Android SDK unavailable in this environment).
+Device-side validation: NOT RUN.
+This is a source patch, not a signed/installable APK or KernelSU module ZIP.

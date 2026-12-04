@@ -1,0 +1,165 @@
+    private fun buildUi() {
+        content.removeAllViews()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF10140F.toInt())
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(12))
+        }
+        header.addView(text("ROG MANAGER", 25f, 0xFFB8F34A.toInt(), true))
+        header.addView(text("KYNOS88  •  BATTERY & PERFORMANCE", 10f, 0xFF9AA394.toInt(), true))
+        root.addView(header)
+
+        val pageHost = FrameLayout(this)
+        val pageNames = listOf("BATTERY", "CHARGING", "ROG", "FPS")
+        val pages = pageNames.map {
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(8), dp(18), dp(24))
+            }
+        }
+        val scrolls = pages.map { page ->
+            ScrollView(this).apply {
+                setBackgroundColor(0xFF10140F.toInt())
+                addView(page)
+                visibility = View.GONE
+            }
+        }
+        scrolls.forEach { pageHost.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+        scrolls[0].visibility = View.VISIBLE
+        root.addView(pageHost, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            setBackgroundColor(0xFF182018.toInt())
+        }
+        pageNames.forEachIndexed { index, label ->
+            val tab = Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 11f
+                setTextColor(if (index == 0) 0xFFB8F34A.toInt() else 0xFFE2E9DD.toInt())
+                setBackgroundColor(0xFF182018.toInt())
+                setOnClickListener {
+                    scrolls.forEachIndexed { i, view -> view.visibility = if (i == index) View.VISIBLE else View.GONE }
+                    for (child in 0 until nav.childCount) {
+                        (nav.getChildAt(child) as? Button)?.setTextColor(
+                            if (child == index) 0xFFB8F34A.toInt() else 0xFFE2E9DD.toInt()
+                        )
+                    }
+                }
+            }
+            nav.addView(tab, LinearLayout.LayoutParams(0, dp(48), 1f))
+        }
+        root.addView(nav)
+        setContentView(root)
+
+        // BATTERY page
+        content = pages[0]
+        content.addView(section("BATTERY MONITOR"))
+        content.addView(text("--", 46f, 0xFFFFFFFF.toInt(), true).also { percentView = it })
+        content.addView(text("Live battery telemetry · updates every 2 seconds", 12f, 0xFF9AA394.toInt()))
+        content.addView(spacer(14))
+        metricsView = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(metricsView)
+        content.addView(actionButton("Lihat riwayat sesi baterai") { showBatteryHistory() })
+        content.addView(actionButton("Reset statistik sesi") {
+            AlertDialog.Builder(this).setTitle("Reset statistik baterai?")
+                .setMessage("Sesi yang sedang berjalan dan statistik pengukuran akan direset. Riwayat sesi yang sudah selesai tetap tersimpan.")
+                .setNegativeButton("Batal", null)
+                .setPositiveButton("Reset") { _, _ ->
+                    sessionEngine.reset()
+                    BatteryMonitorMetrics(this).reset()
+                    renderBattery()
+                    toast("Statistik direset; riwayat sesi tetap aman")
+                }.show()
+        })
+        content.addView(section("OPTIONS"))
+        content.addView(actionButton("Pengaturan Battery Monitor") { showOptions() })
+        content.addView(section("ROOT ENGINE · KERNELSU"))
+        rootStatus = text("Belum diperiksa", 14f, 0xFFFFFFFF.toInt())
+        content.addView(rootStatus)
+        content.addView(actionButton("Siapkan / Perbaiki Root Engine") { startRootInstall(showToast = true) })
+        content.addView(actionButton("Periksa Root & Modul") { refreshRootSnapshot(true) })
+        content.addView(section("MODUL YANG TERDETEKSI"))
+        moduleStatus = text("Belum diperiksa", 13f, 0xFFB7C0B0.toInt())
+        content.addView(moduleStatus)
+
+        // CHARGING page — native controls only; no module WebUI.
+        content = pages[1]
+        content.addView(section("FAST CHARGING · NATIVE CONTROL"))
+        fastStatus = text("Menunggu data Root Engine", 13f, 0xFFB7C0B0.toInt())
+        content.addView(fastStatus)
+        content.addView(actionButton("Atur kapasitas statistik") {
+            showInputDialog("Kapasitas statistik (mAh)", listOf("Kapasitas: ${rootValues["bridge_fc_capacity"] ?: "6000"}")) { v ->
+                runBridge(listOf("fc_capacity", v[0]), "Mengatur kapasitas statistik")
+            }
+        })
+        content.addView(actionButton("Atur arus maksimum (mA)") {
+            showInputDialog("Arus maksimum (500–6000 mA)", listOf("Arus: ${rootValues["bridge_fc_limit"] ?: "6000"}")) { v ->
+                runBridge(listOf("fc_charge", v[0]), "Mengatur arus maksimum")
+            }
+        })
+        content.addView(actionButton("Batas pengisian baterai") {
+            showInputDialog("Batas pengisian", listOf("Aktif (1/0): ${rootValues["bridge_fc_limit_on"] ?: "0"}", "Berhenti (%): ${rootValues["bridge_fc_limit_stop"] ?: "70"}", "Lanjut (%): ${rootValues["bridge_fc_limit_resume"] ?: "60"}")) { v ->
+                runBridge(listOf("fc_climit", "${v[0]}:${v[1]}:${v[2]}"), "Mengatur batas pengisian")
+            }
+        })
+        content.addView(actionButton("Proteksi suhu pengisian") {
+            showInputDialog("Proteksi suhu", listOf("Aktif (1/0): ${rootValues["bridge_fc_thermal_on"] ?: "0"}", "Batas suhu °C: ${rootValues["bridge_fc_thermal_max"] ?: "45"}", "Arus saat panas mA: ${rootValues["bridge_fc_thermal_ma"] ?: "3000"}")) { v ->
+                runBridge(listOf("fc_thermal", "${v[0]}:${v[1]}:${v[2]}"), "Mengatur proteksi suhu")
+            }
+        })
+        content.addView(text("Catatan: kontrol arus, Charge Limit, dan Thermal pada backend saat ini masih standby. Proteksi kernel AICL/JEITA tetap dipertahankan.", 12f, 0xFF9AA394.toInt()))
+
+        // ROG page
+        content = pages[2]
+        content.addView(section("ROG SWITCHER · NATIVE CONTROL"))
+        rogStatus = text("Menunggu data Root Engine", 13f, 0xFFB7C0B0.toInt())
+        content.addView(rogStatus)
+        content.addView(actionButton("Mode Battery") { runBridge(listOf("rog_set", "battery"), "Mengaktifkan mode Battery") })
+        content.addView(actionButton("Mode Balance") { runBridge(listOf("rog_set", "balance"), "Mengaktifkan mode Balance") })
+        content.addView(actionButton("Mode Gaming") { runBridge(listOf("rog_set", "gaming"), "Mengaktifkan mode Gaming") })
+        content.addView(actionButton("Kelola App Profile") { showAppProfiles() })
+        content.addView(actionButton("Kelola Device Faker") { showSpoofProfiles() })
+        content.addView(text("GPU governor dinamis dipertahankan. Pengaturan preset dikelola oleh engine ROG.", 12f, 0xFF9AA394.toInt()))
+
+        // FPS page
+        content = pages[3]
+        content.addView(section("FPS RECORDER"))
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            setBackgroundColor(0xFF1B241B.toInt())
+        }
+        card.addView(text("SurfaceFlinger TimeStats · Game layer FPS", 14f, 0xFFB8F34A.toInt()))
+        card.addView(text("FPS diukur dari perubahan frame aplikasi, bukan refresh rate layar. Overlay membutuhkan izin tampil di atas aplikasi lain.", 12f, 0xFFD0D8CC.toInt()))
+        val start = Button(this).apply {
+            text = "MULAI FPS RECORDER"
+            setOnClickListener {
+                if (!android.provider.Settings.canDrawOverlays(this@MainActivity)) {
+                    val i = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:" + packageName))
+                    startActivity(i)
+                    toast("Aktifkan izin tampil di atas aplikasi, lalu tekan Mulai lagi.")
+                } else {
+                    try {
+                        val i = Intent(this@MainActivity, FpsRecorderService::class.java)
+                        if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                        toast("FPS Recorder dimulai")
+                    } catch (e: Exception) {
+                        toast("Gagal memulai: ${e.message}")
+                    }
+                }
+            }
+        }
+        card.addView(start)
+        content.addView(card)
+        content.addView(section("STATUS BUILD"))
+        content.addView(text("Native Kotlin · API 36 · Standalone Root Bridge v0.4\nAuthor: Kynos88", 12f, 0xFF84907F.toInt()))
+    }
+
+

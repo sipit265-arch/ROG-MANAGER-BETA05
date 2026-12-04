@@ -1,0 +1,34 @@
+ROG MANAGER 0.3.9-dev2 — Native UI & Safe Root Migration Patch
+
+Perbaikan tambahan pada payload ROG (gamed.sh):
+- profile_restore() kini membandingkan current_mode dengan mode RESTORE.
+- Jika mode sudah sama, state profil dibersihkan tanpa memanggil mode.sh (no-op restore).
+- Jika mode berbeda, apply tetap dilakukan seperti sebelumnya; jika apply gagal, state profil tetap dipertahankan untuk retry.
+- Toast Game Ended dan pembersihan state tetap berjalan setelah restore sukses, termasuk pada jalur no-op.
+
+Tujuan:
+- Menghapus WebUI lama Fast Charging/ROG_K dari APK.
+- Menjadikan UI Kotlin native dengan Bottom Navigation: Battery, Charging, ROG, FPS.
+- Memasang RootEngineInstaller dan payload standalone versi 4.
+- Membuat backup sebelum menyalin backend root.
+- Memulihkan konfigurasi ROG/Fast Charging lama hanya jika target belum ada.
+- Memasang bootstrap service.d minimal yang menahan daemon standalone selama modul lama masih aktif.
+- Tidak menonaktifkan modul ROG Switcher atau Fast Charging lama pada tahap ini.
+- Menyediakan rollback-root.sh untuk mengembalikan snapshot sebelum migrasi.
+
+PENTING:
+1. Terapkan patch ini pada source 0.3.9 yang sudah berisi perbaikan Battery Monitor sebelumnya, bukan pada 0.3.8.
+2. Jalankan tools/apply-native-ui-migration.py dari root folder ROGMANAGER-039-WORKING.
+3. Build APK dan lakukan uji UI/root payload.
+4. Jangan membuat marker disable pada modul lama sampai pengujian ROG standalone dan Fast Charging selesai.
+5. Fast Charging standalone masih mempertahankan kontrol arus/Charge Limit/Thermal dalam keadaan standby demi menjaga AICL/JEITA kernel.
+6. Device Faker Zygisk lama dipertahankan; engine penggantinya belum diaktifkan karena binary perlu validasi terpisah.
+
+Rollback:
+- Installer menampilkan lokasi backup dalam output INSTALLED|...|backup=/data/adb/rogbattery-backups/...
+- Jika perlu rollback, jalankan sebagai root:
+  sh /data/adb/rogbattery/rollback-root.sh /data/adb/rogbattery-backups/pre-v039-TIMESTAMP
+- Reboot setelah rollback.
+
+Versi aplikasi: 0.3.9-dev2, versionCode 13.
+Package: com.kynos88.rogbattery.

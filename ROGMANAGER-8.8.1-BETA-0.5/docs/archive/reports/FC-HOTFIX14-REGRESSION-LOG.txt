@@ -1,0 +1,60 @@
+PASS qcom_cur
+PASS qcom_vote
+PASS qcom_backend
+PASS battery_untouched
+PASS main_untouched
+PASS qcom_journal
+PASS qcom_owned_from_both_journals
+PASS qcom_verified_state
+PASS qcom_applied_readback
+PASS smart_retired
+PASS smart_no_write
+PASS qcom_target_cur
+PASS qcom_target_vote
+PASS qcom_restore_cur
+PASS qcom_restore_vote
+PASS journal_removed
+PASS fallback_active
+PASS fallback_target
+PASS usb_icl_untouched
+PASS fallback_restore
+PASS preexisting_state
+PASS preexisting_readback
+PASS external_change_preserved
+PASS restore_error_report
+PASS restore_journal_kept
+PASS climit_hold
+PASS climit_release
+PASS thermal_retired
+PASS thermal_no_write
+
+RESULT PASS=29 FAIL=0
+ROG MANAGER V89.1 HOTFIX14 — FC JOURNAL PARSING
+
+Source: HOTFIX13 APP PROFILE DAEMON source
+
+Static syntax:
+  sh -n app/src/main/assets/payload/fc/backend.sh : PASS
+
+FC fake-sysfs regression:
+  sh tests/fc/run-fc-logic-tests.sh
+  RESULT PASS=29 FAIL=0
+
+Added assertions:
+  qcom_owned_from_both_journals
+  qcom_verified_state
+  qcom_applied_readback
+  qcom_preexisting_not_owned
+  qcom_preexisting_state
+
+Legacy v1.52 mass-node suite:
+  NOT VALID for current retired-feature backend; expected legacy thermal/multi-node behavior.
+  Initial invocation lacked mock.sh in its expected working directory and timed out.
+  Not counted as pass.
+
+Device test: NOT RUN
+APK build: NOT RUN
+Kernel writes: 0
+Permission changes: 0
+Service/daemon changes: 0
+AIO cutover: NO

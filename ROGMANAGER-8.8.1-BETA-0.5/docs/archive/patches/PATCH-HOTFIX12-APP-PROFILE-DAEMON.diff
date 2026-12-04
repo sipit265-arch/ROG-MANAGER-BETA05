@@ -1,0 +1,221 @@
+diff -ruN hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/HOTFIX12-APP-PROFILE-DAEMON-AUDIT-ID.md hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/HOTFIX12-APP-PROFILE-DAEMON-AUDIT-ID.md
+--- hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/HOTFIX12-APP-PROFILE-DAEMON-AUDIT-ID.md	1970-01-01 00:00:00.000000000 +0000
++++ hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/HOTFIX12-APP-PROFILE-DAEMON-AUDIT-ID.md	2026-11-27 01:48:07.917301602 +0000
+@@ -0,0 +1,34 @@
++# ROG MANAGER V89.1 Hotfix12 — App Profile daemon
++
++## Basis
++- Source: ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED-SOURCE.zip
++- Input SHA-256: 95b6d684ef2a5c24954e43f63ef6b2f80e2ba62ba7e21dcb23bf0b9eb04ae1b3
++- Preserves Hotfix11 P1–P4 source tree; only daemon scripts and app version/build validation are changed.
++
++## Changes
++1. `app/src/main/assets/payload/rog/service.sh`
++   - Verify daemon process by exact command line/path instead of broad `grep gamed.sh`.
++   - Treat `.gamed.lock/pid` as owner only after validating that process.
++   - Repair `gamed.pid` from the verified lock owner.
++   - Scan `/proc` for duplicate exact-path daemon processes; keep the verified lock owner and terminate duplicates (TERM, then KILL after bounded wait).
++   - If no valid owner exists, remove orphan instances/stale lock and start one daemon, waiting up to 8 seconds for verified ownership.
++2. `app/src/main/assets/payload/rog/gamed.sh`
++   - EXIT performs cleanup; INT/TERM/HUP explicitly exit so EXIT cleanup runs and the daemon cannot remain alive after only releasing its lock.
++3. `app/build.gradle.kts`, `build-termux.sh`
++   - versionCode 94; versionName `0.3.9-dev74-v89.1-hotfix12-app-profile-daemon`.
++
++## Scope protection
++No edits to Fast Charging, Battery Monitor, telemetry IPC, FPS HUD, notification UI, CPU/GPU profiles or governor policy. In particular, `msm-adreno-tz` dynamic behavior is untouched.
++
++## Checks performed in this environment
++- Input ZIP integrity: PASS; SHA-256 matches recorded Hotfix11 source.
++- Shell syntax: 44 shell files checked with interpreter matching shebang; 0 syntax failures.
++- App Profile restore audit: 2 PASS lines emitted by supplied script.
++- Telemetry IPC contract: 17 PASS, 0 FAIL.
++- Battery producer test: PASS.
++- Android/Termux build and device runtime tests: NOT RUN here. Build using `bash build-termux.sh` in Termux; do not treat this source audit as proof of APK build or runtime behavior.
++
++## Build identity
++- versionCode: 94
++- versionName: `0.3.9-dev74-v89.1-hotfix12-app-profile-daemon`
++- Output expected: `/sdcard/Download/rog-manager-v89.1-hotfix12-app-profile-daemon.apk`
+diff -ruN hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/PATCH-HOTFIX12-APP-PROFILE-DAEMON.diff hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/PATCH-HOTFIX12-APP-PROFILE-DAEMON.diff
+--- hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/PATCH-HOTFIX12-APP-PROFILE-DAEMON.diff	1970-01-01 00:00:00.000000000 +0000
++++ hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/PATCH-HOTFIX12-APP-PROFILE-DAEMON.diff	2026-11-27 01:48:07.920770572 +0000
+@@ -0,0 +1,38 @@
++diff -ruN hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/HOTFIX12-APP-PROFILE-DAEMON-AUDIT-ID.md hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/HOTFIX12-APP-PROFILE-DAEMON-AUDIT-ID.md
++--- hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/HOTFIX12-APP-PROFILE-DAEMON-AUDIT-ID.md	1970-01-01 00:00:00.000000000 +0000
+++++ hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/HOTFIX12-APP-PROFILE-DAEMON-AUDIT-ID.md	2026-11-27 01:48:07.917301602 +0000
++@@ -0,0 +1,34 @@
+++# ROG MANAGER V89.1 Hotfix12 — App Profile daemon
+++
+++## Basis
+++- Source: ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED-SOURCE.zip
+++- Input SHA-256: 95b6d684ef2a5c24954e43f63ef6b2f80e2ba62ba7e21dcb23bf0b9eb04ae1b3
+++- Preserves Hotfix11 P1–P4 source tree; only daemon scripts and app version/build validation are changed.
+++
+++## Changes
+++1. `app/src/main/assets/payload/rog/service.sh`
+++   - Verify daemon process by exact command line/path instead of broad `grep gamed.sh`.
+++   - Treat `.gamed.lock/pid` as owner only after validating that process.
+++   - Repair `gamed.pid` from the verified lock owner.
+++   - Scan `/proc` for duplicate exact-path daemon processes; keep the verified lock owner and terminate duplicates (TERM, then KILL after bounded wait).
+++   - If no valid owner exists, remove orphan instances/stale lock and start one daemon, waiting up to 8 seconds for verified ownership.
+++2. `app/src/main/assets/payload/rog/gamed.sh`
+++   - EXIT performs cleanup; INT/TERM/HUP explicitly exit so EXIT cleanup runs and the daemon cannot remain alive after only releasing its lock.
+++3. `app/build.gradle.kts`, `build-termux.sh`
+++   - versionCode 94; versionName `0.3.9-dev74-v89.1-hotfix12-app-profile-daemon`.
+++
+++## Scope protection
+++No edits to Fast Charging, Battery Monitor, telemetry IPC, FPS HUD, notification UI, CPU/GPU profiles or governor policy. In particular, `msm-adreno-tz` dynamic behavior is untouched.
+++
+++## Checks performed in this environment
+++- Input ZIP integrity: PASS; SHA-256 matches recorded Hotfix11 source.
+++- Shell syntax: 44 shell files checked with interpreter matching shebang; 0 syntax failures.
+++- App Profile restore audit: 2 PASS lines emitted by supplied script.
+++- Telemetry IPC contract: 17 PASS, 0 FAIL.
+++- Battery producer test: PASS.
+++- Android/Termux build and device runtime tests: NOT RUN here. Build using `bash build-termux.sh` in Termux; do not treat this source audit as proof of APK build or runtime behavior.
+++
+++## Build identity
+++- versionCode: 94
+++- versionName: `0.3.9-dev74-v89.1-hotfix12-app-profile-daemon`
+++- Output expected: `/sdcard/Download/rog-manager-v89.1-hotfix12-app-profile-daemon.apk`
+diff -ruN hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/build.gradle.kts hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/build.gradle.kts
+--- hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/build.gradle.kts	2026-11-26 15:37:45.000000000 +0000
++++ hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/build.gradle.kts	2026-11-27 01:47:30.484182770 +0000
+@@ -10,8 +10,8 @@
+         applicationId = "com.kynos88.rogbattery"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 93
+-        versionName = "0.3.9-dev73-v89.1-hotfix11-p1-p4-reconstructed"
++        versionCode = 94
++        versionName = "0.3.9-dev74-v89.1-hotfix12-app-profile-daemon"
+     }
+ 
+     buildTypes {
+diff -ruN hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/src/main/assets/payload/rog/gamed.sh hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/src/main/assets/payload/rog/gamed.sh
+--- hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/src/main/assets/payload/rog/gamed.sh	2026-11-26 04:10:00.000000000 +0000
++++ hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/src/main/assets/payload/rog/gamed.sh	2026-11-27 01:47:30.484071413 +0000
+@@ -57,7 +57,8 @@
+     _lock_now=$(cat "$LOCKPID" 2>/dev/null)
+     if [ "$_lock_now" = "$$" ]; then rm -f "$LOCKPID" 2>/dev/null; rmdir "$LOCKDIR" 2>/dev/null; fi
+ }
+-trap cleanup_gamed_pid EXIT INT TERM
++trap cleanup_gamed_pid EXIT
++trap 'exit 0' INT TERM HUP
+ 
+ cur_mode() { tr -d '\r\n' < "$DATA/current_mode" 2>/dev/null; }
+ set_mode() { ROG_TOAST=0 sh "$MODDIR/mode.sh" "$1"; }
+diff -ruN hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/src/main/assets/payload/rog/service.sh hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/src/main/assets/payload/rog/service.sh
+--- hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/src/main/assets/payload/rog/service.sh	2026-11-26 04:10:00.000000000 +0000
++++ hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/app/src/main/assets/payload/rog/service.sh	2026-11-27 01:47:30.483585582 +0000
+@@ -141,24 +141,68 @@
+ sh "$MODDIR/toast_install.sh" >/dev/null 2>&1 &
+ 
+ 
+-# Daemon profil per-app. MaxManager-inspired lifecycle supervision:
+-# verify the companion shell daemon is actually alive, retry if it exits, and
+-# never mistake a stale PID file for a running process.
++# Daemon profil per-app — singleton supervision (Hotfix12).
++# Hanya proses dengan argv tepat ke MODDIR/gamed.sh yang dianggap daemon ini.
++gamed_cmdline_is_exact() {
++    _gce_pid="$1"
++    [ -r "/proc/$_gce_pid/cmdline" ] || return 1
++    _gce_cmd=$(tr '\000' ' ' < "/proc/$_gce_pid/cmdline" 2>/dev/null)
++    case "$_gce_cmd" in
++        "sh $MODDIR/gamed.sh"|"/system/bin/sh $MODDIR/gamed.sh"|"$MODDIR/gamed.sh") return 0 ;;
++    esac
++    return 1
++}
++gamed_lock_owner() {
++    _glo=$(cat "$MODDIR/.gamed.lock/pid" 2>/dev/null)
++    case "$_glo" in ''|*[!0-9]*) return 1;; esac
++    gamed_cmdline_is_exact "$_glo" || return 1
++    printf '%s\n' "$_glo"
++}
+ gamed_alive() {
+-    _pid=$(cat "$DATA/gamed.pid" 2>/dev/null)
+-    case "$_pid" in ''|*[!0-9]*) return 1;; esac
+-    [ -r "/proc/$_pid/cmdline" ] || return 1
+-    tr '\000' ' ' < "/proc/$_pid/cmdline" 2>/dev/null | grep -q 'gamed.sh'
++    _ga_owner=$(gamed_lock_owner) || return 1
++    printf '%s\n' "$_ga_owner" > "$DATA/gamed.pid" 2>/dev/null
++    return 0
++}
++stop_gamed_duplicates() {
++    _sgd_keep="$1"
++    for _sgd_proc in /proc/[0-9]*; do
++        [ -d "$_sgd_proc" ] || continue
++        _sgd_pid=${_sgd_proc##*/}
++        [ "$_sgd_pid" = "$_sgd_keep" ] && continue
++        if gamed_cmdline_is_exact "$_sgd_pid"; then
++            kill "$_sgd_pid" 2>/dev/null
++            _sgd_wait=0
++            while [ "$_sgd_wait" -lt 3 ] && gamed_cmdline_is_exact "$_sgd_pid"; do
++                sleep 1
++                _sgd_wait=$((_sgd_wait + 1))
++            done
++            if gamed_cmdline_is_exact "$_sgd_pid"; then
++                kill -9 "$_sgd_pid" 2>/dev/null
++            fi
++        fi
++    done
+ }
+ start_gamed() {
+     [ ! -f "$MODDIR/.uninstalling" ] || return 1
+-    gamed_alive && return 0
++    if gamed_alive; then
++        _sg_owner=$(gamed_lock_owner)
++        stop_gamed_duplicates "$_sg_owner"
++        return 0
++    fi
++    # No verified lock owner: remove orphan instances and stale lock only.
++    stop_gamed_duplicates ""
++    rm -f "$MODDIR/.gamed.lock/pid" 2>/dev/null
++    rmdir "$MODDIR/.gamed.lock" 2>/dev/null
+     rm -f "$DATA/gamed.pid" 2>/dev/null
+     nohup sh "$MODDIR/gamed.sh" >> "$DATA/gamed-supervisor.log" 2>&1 &
+     _try=0
+-    while [ "$_try" -lt 5 ]; do
++    while [ "$_try" -lt 8 ]; do
+         sleep 1
+-        gamed_alive && return 0
++        if gamed_alive; then
++            _sg_owner=$(gamed_lock_owner)
++            stop_gamed_duplicates "$_sg_owner"
++            return 0
++        fi
+         _try=$((_try + 1))
+     done
+     printf '[%s] ERROR|gamed_start_failed\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" >> "$DATA/gamed-supervisor.log" 2>/dev/null
+@@ -172,6 +216,9 @@
+         if ! gamed_alive; then
+             printf '[%s] WARN|gamed_not_alive|restart\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" >> "$DATA/gamed-supervisor.log" 2>/dev/null
+             start_gamed
++        else
++            _sg_owner=$(gamed_lock_owner)
++            stop_gamed_duplicates "$_sg_owner"
+         fi
+     done
+ ) >/dev/null 2>&1 &
+diff -ruN hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/build-termux.sh hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/build-termux.sh
+--- hf11orig/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/build-termux.sh	2026-11-26 15:37:45.000000000 +0000
++++ hf11work/ROGMANAGER-V89.1-HOTFIX11-P1-P4-RECONSTRUCTED/build-termux.sh	2026-11-27 01:47:30.484303349 +0000
+@@ -14,13 +14,13 @@
+ if command -v apkanalyzer >/dev/null 2>&1; then
+   CODE="$(apkanalyzer manifest version-code "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
+   NAME="$(apkanalyzer manifest version-name "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
+-  [ "$CODE" = "93" ] || { echo "Version code salah: $CODE"; exit 1; }
+-  [ "$NAME" = "0.3.9-dev73-v89.1-hotfix11-p1-p4-reconstructed" ] || { echo "Version name salah: $NAME"; exit 1; }
++  [ "$CODE" = "94" ] || { echo "Version code salah: $CODE"; exit 1; }
++  [ "$NAME" = "0.3.9-dev74-v89.1-hotfix12-app-profile-daemon" ] || { echo "Version name salah: $NAME"; exit 1; }
+   echo "APK versionCode=$CODE versionName=$NAME"
+ fi
+ if command -v apksigner >/dev/null 2>&1; then apksigner verify --verbose "$APK"; fi
+ if [ -d /sdcard/Download ]; then
+-  cp "$APK" /sdcard/Download/rog-manager-v89.1-hotfix11-p1-p4-reconstructed.apk
+-  echo 'Salinan: /sdcard/Download/rog-manager-v89.1-hotfix11-p1-p4-reconstructed.apk'
+-  sha256sum /sdcard/Download/rog-manager-v89.1-hotfix11-p1-p4-reconstructed.apk
++  cp "$APK" /sdcard/Download/rog-manager-v89.1-hotfix12-app-profile-daemon.apk
++  echo 'Salinan: /sdcard/Download/rog-manager-v89.1-hotfix12-app-profile-daemon.apk'
++  sha256sum /sdcard/Download/rog-manager-v89.1-hotfix12-app-profile-daemon.apk
+ fi

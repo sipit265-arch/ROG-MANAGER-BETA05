@@ -1,0 +1,23 @@
+# Android / Gradle local state
+.gradle/
+**/build/
+local.properties
+**/local.properties
+.idea/
+*.iml
+
+# Signing keys and secrets
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+secrets.properties
+keystore.properties
+
+# Logs and temporary files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

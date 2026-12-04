@@ -1,0 +1,463 @@
+diff -ruN v87/PATCH-V87-AUDIT-02-ID.md merged/PATCH-V87-AUDIT-02-ID.md
+--- v87/PATCH-V87-AUDIT-02-ID.md	1970-01-01 00:00:00.000000000 +0000
++++ merged/PATCH-V87-AUDIT-02-ID.md	2026-11-23 22:09:03.815679998 +0000
+@@ -0,0 +1,50 @@
++# ROG MANAGER V87 — Audit Patch 02
++
++## Perbaikan diterapkan
++
++1. **Game Restore / MLBB**
++   - Daemon menangkap target RESTORE saat sesi profil dimulai, bukan membaca ulang pilihan yang mungkin berubah di tengah sesi.
++   - RESTORE kanonis dibaca lebih dahulu; SYS lama hanya menjadi fallback kompatibilitas.
++   - Setelah `mode.sh` dijalankan, daemon memeriksa ulang `current_mode` sebelum menganggap pemulihan berhasil dan mengirim toast.
++   - Log mencatat RESTORE, SYS, target sesi, dan mode hasil commit untuk mendiagnosis kasus toast Balanced yang tidak sesuai.
++   - Perubahan diterapkan ke `gamed.sh` dan `gamed.pre-shim.sh`.
++
++2. **CPU Current per cluster**
++   - ROG backend sebelumnya menampilkan current Little/Big/Prime langsung dari `policy*/scaling_cur_freq`.
++   - Sekarang current cluster dihitung dari rata-rata pembacaan `cpuN/cpufreq/scaling_cur_freq` tiap core terkait, fallback ke `cpuinfo_cur_freq`, lalu baru policy node jika per-core tidak tersedia.
++   - `scaling_max_freq` tidak pernah dipakai sebagai current. Tidak ada perubahan governor, min/max, atau sysfs tuning.
++
++3. **Liquid/Frosted Glass tuning**
++   - Default instalasi baru sekarang mengaktifkan Android window backdrop blur (Android 12+) dan menurunkan tint awal agar permukaan lebih transparan.
++   - Radius blur default dinaikkan dan sheen/rim Liquid/Frosted diperkuat.
++   - Preferensi Performance mode yang sudah disimpan pengguna tetap dihormati; tidak dipaksa berubah saat update.
++   - Batas platform tetap berlaku: Android window blur tidak otomatis memburamkan konten di belakang setiap kartu dalam satu window. Kartu tetap memakai material drawable statis agar scrolling tidak berat.
++
++4. **FPS page**
++   - Tidak ada perubahan tambahan: MINIMAL/FULL, CSV export, dan Overlay Quick Position sudah tidak ada pada V87; FULL telemetry tetap diperlukan untuk grafik history.
++
++## Audit FG Estimated Capacity
++
++- V87 memakai `abs(charge_counter) / SOC` dan median 7 sampel + EMA + hysteresis.
++- FKM 7.0.48 memakai tiga pembacaan BatteryManager `CHARGE_COUNTER` dan level, merata-ratakannya, lalu memilih kapasitas dengan prioritas fuel gauge, PowerProfile, last learned, dan estimated; hasil dipertahankan dalam cache sampai invalidasi daya.
++- Jadi algoritma V87 belum setara FKM. Tidak diubah secara spekulatif pada Patch 02 karena butuh verifikasi sumber BatteryManager, PowerProfile, dan `dumpsys batterystats` pada perangkat vayu.
++
++## Audit Liquid/Frosted Glass
++
++- V87 sudah memiliki Liquid/Frosted styles, sheen, rim, gradient, dan window blur Android 12+.
++- Patch 02 memperbaiki default visual untuk instalasi baru: performance blur off, tint 82%, radius blur 28dp, dan sheen lebih jelas.
++- Preferensi lama tidak ditimpa. Jika perangkat sudah menyimpan `glass_performance_mode=true`, pengguna masih perlu mematikan Performance mode di Glass Studio untuk mengaktifkan backdrop blur.
++- Blur kartu per-card belum diterapkan karena Android tidak menyediakan backdrop blur per View secara langsung; solusi screenshot/bitmap blur berulang berisiko mengganggu responsivitas UI. Jadi hasil visual perlu dicek di perangkat.
++
++## Validasi yang dijalankan
++
++- `sh -n` untuk backend, gamed, dan pre-shim.
++- Unit shell test CPU current per-core mean dan fallback policy.
++- Source contract checks untuk session restore target, fallback SYS, mode verification, dan diagnostics.
++- Tes FC 26/26, FPS parser, Device Faker 42/42, Tuning 64/64, Installer 6/6, Localization lulus pada source V87.
++- UI4 audit lama bawaan V87 gagal 5 pemeriksaan karena ekspektasi lama; setelah memakai pemeriksa yang diperbarui oleh Patch 01, hasilnya 20/20 PASS.
++
++## Belum diverifikasi
++
++- Android Gradle build, UI visual/touch, CPU telemetry live, dan restore MLBB di perangkat.
++- Tidak ada APK/AIO dibuat dan tidak ada instalasi perangkat.
+diff -ruN v87/app/src/main/assets/payload/rog/backend.sh merged/app/src/main/assets/payload/rog/backend.sh
+--- v87/app/src/main/assets/payload/rog/backend.sh	2026-11-23 19:45:33.000000000 +0000
++++ merged/app/src/main/assets/payload/rog/backend.sh	2026-11-23 22:09:03.816144422 +0000
+@@ -14,6 +14,31 @@
+ CR=$(printf '\r')
+ rd() { v=""; IFS= read -r v 2>/dev/null < "$1"; v=${v%"$CR"}; printf '%s' "$v"; }
+ mhz() { v=$(rd "$1"); [ -z "$v" ] && v=0; echo $((v / 1000)); }
++# Current cluster frequency is the mean of valid per-core current readings.
++# Policy scaling_cur_freq can be a stale/shared representative on vendor kernels
++# (notably when LITTLE is idle), so never use it ahead of the per-core nodes.
++CPU_SYS_ROOT=${ROG_SYS_ROOT:-/sys}
++cluster_cur_mhz() {
++    _cc_policy="$1"; _cc_related=$(rd "$_cc_policy/related_cpus")
++    [ -n "$_cc_related" ] || _cc_related=$(rd "$_cc_policy/affected_cpus")
++    _cc_sum=0; _cc_count=0
++    for _cc_cpu in $_cc_related; do
++        case "$_cc_cpu" in ''|*[!0-9]*) continue ;; esac
++        _cc_base="$CPU_SYS_ROOT/devices/system/cpu/cpu$_cc_cpu/cpufreq"
++        _cc_freq=$(rd "$_cc_base/scaling_cur_freq")
++        case "$_cc_freq" in ''|*[!0-9]*) _cc_freq=$(rd "$_cc_base/cpuinfo_cur_freq") ;; esac
++        case "$_cc_freq" in ''|*[!0-9]*) continue ;; esac
++        [ "$_cc_freq" -gt 0 ] 2>/dev/null || continue
++        _cc_sum=$((_cc_sum + _cc_freq)); _cc_count=$((_cc_count + 1))
++    done
++    if [ "$_cc_count" -gt 0 ]; then
++        echo $((_cc_sum / _cc_count / 1000)); return 0
++    fi
++    # Compatibility fallback for kernels exposing policy nodes only.
++    _cc_freq=$(rd "$_cc_policy/scaling_cur_freq")
++    case "$_cc_freq" in ''|*[!0-9]*) _cc_freq=$(rd "$_cc_policy/cpuinfo_cur_freq") ;; esac
++    case "$_cc_freq" in ''|*[!0-9]*) echo 0 ;; *) echo $((_cc_freq / 1000)) ;; esac
++}
+ dec1() { v=$1; [ -z "$v" ] && v=0; echo "$((v / 10)).$((v % 10))"; }
+ DIAG="$DATA/logs/diagnostic.log"
+ diag_event() {
+@@ -74,7 +99,7 @@
+         NAME=""; DESC=""; CPU_L=0; CPU_B=0; CPU_P=0; GPU_SET=0; TCP="-"; BOOST="-"; GOV_SUM="-"
+         [ -f "$DATA/mode_info" ] && . "$DATA/mode_info"
+ 
+-        P=/sys/devices/system/cpu/cpufreq
++        P="$CPU_SYS_ROOT/devices/system/cpu/cpufreq"
+         # GPU path is supplied only by the live detector; never fall back to a
+         # device-specific KGSL path when this kernel exposes another GPU node.
+         G=/nonexistent
+@@ -94,9 +119,9 @@
+         echo "cpu_max_l=$(mhz $PL/scaling_max_freq)"; echo "cpu_max_b=$(mhz $PB/scaling_max_freq)"; echo "cpu_max_p=$(mhz $PP/scaling_max_freq)"
+         echo "tcp=$TCP"; echo "boost=$BOOST"; echo "gov_sum=$GOV_SUM"
+ 
+-        echo "min_l=$(mhz $PL/scaling_min_freq)"; echo "cur_l=$(mhz $PL/scaling_cur_freq)"
+-        echo "min_b=$(mhz $PB/scaling_min_freq)"; echo "cur_b=$(mhz $PB/scaling_cur_freq)"
+-        echo "min_p=$(mhz $PP/scaling_min_freq)"; echo "cur_p=$(mhz $PP/scaling_cur_freq)"
++        echo "min_l=$(mhz $PL/scaling_min_freq)"; echo "cur_l=$(cluster_cur_mhz "$PL")"
++        echo "min_b=$(mhz $PB/scaling_min_freq)"; echo "cur_b=$(cluster_cur_mhz "$PB")"
++        echo "min_p=$(mhz $PP/scaling_min_freq)"; echo "cur_p=$(cluster_cur_mhz "$PP")"
+         echo "gov_l=$(rd $PL/scaling_governor)"
+         echo "gov_b=$(rd $PB/scaling_governor)"
+         echo "gov_p=$(rd $PP/scaling_governor)"
+diff -ruN v87/app/src/main/assets/payload/rog/gamed.pre-shim.sh merged/app/src/main/assets/payload/rog/gamed.pre-shim.sh
+--- v87/app/src/main/assets/payload/rog/gamed.pre-shim.sh	2026-11-23 19:45:33.000000000 +0000
++++ merged/app/src/main/assets/payload/rog/gamed.pre-shim.sh	2026-11-23 22:09:03.816860005 +0000
+@@ -32,6 +32,13 @@
+ 
+ cur_mode() { tr -d '\r\n' < "$DATA/current_mode" 2>/dev/null; }
+ set_mode() { ROG_TOAST=0 sh "$MODDIR/mode.sh" "$1"; }
++restore_configured_mode() {
++    _rcm=$(prof_get RESTORE "")
++    case "$_rcm" in battery|balance|gaming) echo "$_rcm"; return 0 ;; esac
++    _rcm=$(prof_get SYS "")
++    case "$_rcm" in battery|balance|gaming) echo "$_rcm"; return 0 ;; esac
++    return 1
++}
+ 
+ # ---- deteksi app di layar ----
+ # Dipanggil hanya saat profil aktif. dumpsys window = yang paling akurat.
+@@ -67,13 +74,16 @@
+ PROF_PKG=""       # paket game yang sedang memegang profil
+ PROF_BASE=""      # mode sebelum profil aplikasi mengambil alih
+ PROF_IS_GAME=0    # hanya profil Gaming yang boleh memicu toast Game Ended
++PROF_RESTORE_TARGET="" # target disalin saat sesi profil dimulai agar toast dan mode tidak berubah di tengah sesi
+ FG_MISSING_SINCE=0
+ RECENT_MISSING_SINCE=0
+ 
+ profile_restore() {
+     if [ -n "$PROF_BASE" ]; then
+-        _restore_mode="$(prof_get RESTORE off)"
++        _restore_mode="$PROF_RESTORE_TARGET"
++        case "$_restore_mode" in gaming|balance|battery) ;; *) _restore_mode="$(restore_configured_mode 2>/dev/null)" ;; esac
+         case "$_restore_mode" in gaming|balance|battery) ;; *) _restore_mode="$PROF_BASE" ;; esac
++        glog "profil: restore target captured=${PROF_RESTORE_TARGET:-unset}; configured=$(prof_get RESTORE unset); legacy_sys=$(prof_get SYS unset); resolved=$_restore_mode"
+         _current_mode="$(cur_mode)"
+         if [ "$_current_mode" = "$_restore_mode" ]; then
+             glog "profil: restore no-op; mode sudah $_restore_mode (base=$PROF_BASE)"
+@@ -81,7 +91,8 @@
+         else
+             glog "profil: kembali ke mode=$_restore_mode (base=$PROF_BASE; current=$_current_mode)"
+             if set_mode "$_restore_mode"; then
+-                _restore_ok=1
++                _after_mode="$(cur_mode)"
++                if [ "$_after_mode" = "$_restore_mode" ]; then _restore_ok=1; else _restore_ok=0; fi
+             else
+                 _restore_ok=0
+             fi
+@@ -92,6 +103,7 @@
+             _was_game="$PROF_IS_GAME"
+             PROF_PKG=""
+             PROF_IS_GAME=0
++            PROF_RESTORE_TARGET=""
+             RECENT_MISSING_SINCE=0
+             if [ "$_was_game" = "1" ]; then
+                 case "$_restore_mode" in
+@@ -224,12 +236,20 @@
+     if [ -n "$OWN" ]; then
+         # Capture the pre-profile state even if the requested mode is already
+         # active; only an explicit Gaming profile is treated as a game session.
+-        [ -n "$PROF_BASE" ] || PROF_BASE="$(cur_mode)"
++        if [ -z "$PROF_BASE" ]; then
++            PROF_BASE="$(cur_mode)"
++            PROF_RESTORE_TARGET="$(restore_configured_mode 2>/dev/null)"
++            glog "profil: mulai sesi pkg=$FG base=$PROF_BASE restore_target=${PROF_RESTORE_TARGET:-fallback_base}"
++        fi
+         PROF_PKG="$FG"
+         [ "$T" = "gaming" ] && PROF_IS_GAME=1 || PROF_IS_GAME=0
+     fi
+     if [ "$(cur_mode)" != "$T" ]; then
+-        [ -n "$PROF_BASE" ] || PROF_BASE="$(cur_mode)"
++        if [ -z "$PROF_BASE" ]; then
++            PROF_BASE="$(cur_mode)"
++            PROF_RESTORE_TARGET="$(restore_configured_mode 2>/dev/null)"
++            glog "profil: mulai sesi pkg=$FG base=$PROF_BASE restore_target=${PROF_RESTORE_TARGET:-fallback_base}"
++        fi
+         PROF_PKG="$FG"
+         [ "$T" = "gaming" ] && PROF_IS_GAME=1 || PROF_IS_GAME=0
+         RECENT_MISSING_SINCE=0
+diff -ruN v87/app/src/main/assets/payload/rog/gamed.sh merged/app/src/main/assets/payload/rog/gamed.sh
+--- v87/app/src/main/assets/payload/rog/gamed.sh	2026-11-23 19:45:33.000000000 +0000
++++ merged/app/src/main/assets/payload/rog/gamed.sh	2026-11-23 22:09:03.817787973 +0000
+@@ -42,6 +42,13 @@
+ 
+ cur_mode() { tr -d '\r\n' < "$DATA/current_mode" 2>/dev/null; }
+ set_mode() { ROG_TOAST=0 sh "$MODDIR/mode.sh" "$1"; }
++restore_configured_mode() {
++    _rcm=$(prof_get RESTORE "")
++    case "$_rcm" in battery|balance|gaming) echo "$_rcm"; return 0 ;; esac
++    _rcm=$(prof_get SYS "")
++    case "$_rcm" in battery|balance|gaming) echo "$_rcm"; return 0 ;; esac
++    return 1
++}
+ 
+ # ---- deteksi app di layar ----
+ # Dipanggil hanya saat profil aktif. dumpsys window = yang paling akurat.
+@@ -77,13 +84,16 @@
+ PROF_PKG=""       # paket game yang sedang memegang profil
+ PROF_BASE=""      # mode sebelum profil aplikasi mengambil alih
+ PROF_IS_GAME=0    # hanya profil Gaming yang boleh memicu toast Game Ended
++PROF_RESTORE_TARGET="" # target disalin saat sesi profil dimulai agar toast dan mode tidak berubah di tengah sesi
+ FG_MISSING_SINCE=0
+ RECENT_MISSING_SINCE=0
+ 
+ profile_restore() {
+     if [ -n "$PROF_BASE" ]; then
+-        _restore_mode="$(prof_get RESTORE off)"
++        _restore_mode="$PROF_RESTORE_TARGET"
++        case "$_restore_mode" in gaming|balance|battery) ;; *) _restore_mode="$(restore_configured_mode 2>/dev/null)" ;; esac
+         case "$_restore_mode" in gaming|balance|battery) ;; *) _restore_mode="$PROF_BASE" ;; esac
++        glog "profil: restore target captured=${PROF_RESTORE_TARGET:-unset}; configured=$(prof_get RESTORE unset); legacy_sys=$(prof_get SYS unset); resolved=$_restore_mode"
+         _current_mode="$(cur_mode)"
+         if [ "$_current_mode" = "$_restore_mode" ]; then
+             glog "profil: restore no-op; mode sudah $_restore_mode (base=$PROF_BASE)"
+@@ -91,7 +101,8 @@
+         else
+             glog "profil: kembali ke mode=$_restore_mode (base=$PROF_BASE; current=$_current_mode)"
+             if set_mode "$_restore_mode"; then
+-                _restore_ok=1
++                _after_mode="$(cur_mode)"
++                if [ "$_after_mode" = "$_restore_mode" ]; then _restore_ok=1; else _restore_ok=0; fi
+             else
+                 _restore_ok=0
+             fi
+@@ -102,6 +113,7 @@
+             _was_game="$PROF_IS_GAME"
+             PROF_PKG=""
+             PROF_IS_GAME=0
++            PROF_RESTORE_TARGET=""
+             RECENT_MISSING_SINCE=0
+             if [ "$_was_game" = "1" ]; then
+                 case "$_restore_mode" in
+@@ -255,13 +267,21 @@
+     if [ -n "$OWN" ]; then
+         # Capture the pre-profile state even if the requested mode is already
+         # active; only an explicit Gaming profile is treated as a game session.
+-        [ -n "$PROF_BASE" ] || PROF_BASE="$(cur_mode)"
++        if [ -z "$PROF_BASE" ]; then
++            PROF_BASE="$(cur_mode)"
++            PROF_RESTORE_TARGET="$(restore_configured_mode 2>/dev/null)"
++            glog "profil: mulai sesi pkg=$FG base=$PROF_BASE restore_target=${PROF_RESTORE_TARGET:-fallback_base}"
++        fi
+         PROF_PKG="$FG"
+         [ "$T" = "gaming" ] && PROF_IS_GAME=1 || PROF_IS_GAME=0
+     fi
+     _MODE_CHANGED=0
+     if [ "$(cur_mode)" != "$T" ]; then
+-        [ -n "$PROF_BASE" ] || PROF_BASE="$(cur_mode)"
++        if [ -z "$PROF_BASE" ]; then
++            PROF_BASE="$(cur_mode)"
++            PROF_RESTORE_TARGET="$(restore_configured_mode 2>/dev/null)"
++            glog "profil: mulai sesi pkg=$FG base=$PROF_BASE restore_target=${PROF_RESTORE_TARGET:-fallback_base}"
++        fi
+         PROF_PKG="$FG"
+         [ "$T" = "gaming" ] && PROF_IS_GAME=1 || PROF_IS_GAME=0
+         RECENT_MISSING_SINCE=0
+diff -ruN v87/app/src/main/java/com/kynos88/rogbattery/MainActivity.kt merged/app/src/main/java/com/kynos88/rogbattery/MainActivity.kt
+--- v87/app/src/main/java/com/kynos88/rogbattery/MainActivity.kt	2026-11-23 19:45:33.000000000 +0000
++++ merged/app/src/main/java/com/kynos88/rogbattery/MainActivity.kt	2026-11-23 22:09:03.819486240 +0000
+@@ -1157,11 +1157,11 @@
+     // Blur is applied to the editor dialog's backdrop where Android supports window blur;
+     // app cards use lightweight translucent surfaces to keep scrolling responsive.
+     private var glassPaletteIndex = 0
+-    private var glassTintPercent = 100
+-    private var glassBlurRadius = 22
++    private var glassTintPercent = 82
++    private var glassBlurRadius = 28
+     private var glassOutlinePercent = 100
+     private var glassShadowDp = 2
+-    private var glassPerformanceMode = true
++    private var glassPerformanceMode = false
+     // Frosted = soft matte translucency; Liquid = brighter specular rim/highlight.
+     private var glassLiquidStyle = true
+     private var glassSolidStyle = false
+@@ -1169,11 +1169,11 @@
+ 
+     private fun readGlassEditorSettings() {
+         val prefs = getSharedPreferences("rog_ui", MODE_PRIVATE)
+-        glassTintPercent = prefs.getInt("glass_tint_percent", 100).coerceIn(20, 100)
+-        glassBlurRadius = prefs.getInt("glass_blur_radius", 22).coerceIn(0, 48)
++        glassTintPercent = prefs.getInt("glass_tint_percent", 82).coerceIn(20, 100)
++        glassBlurRadius = prefs.getInt("glass_blur_radius", 28).coerceIn(0, 48)
+         glassOutlinePercent = prefs.getInt("glass_outline_percent", 100).coerceIn(0, 100)
+         glassShadowDp = prefs.getInt("glass_shadow_dp", 7).coerceIn(0, 16)
+-        glassPerformanceMode = prefs.getBoolean("glass_performance_mode", true)
++        glassPerformanceMode = prefs.getBoolean("glass_performance_mode", false)
+         glassLiquidStyle = prefs.getBoolean("glass_liquid_style", true)
+         glassSolidStyle = prefs.getBoolean("glass_solid_style", false)
+     }
+@@ -1373,8 +1373,8 @@
+             android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+             when {
+                 solid -> intArrayOf(0x00000000, 0x00000000, 0x00000000)
+-                liquid -> intArrayOf(0x78FFFFFF, 0x30FFFFFF, 0x08FFFFFF, 0x00FFFFFF)
+-                else -> intArrayOf(0x62FFFFFF, 0x26FFFFFF, 0x12FFFFFF, 0x06FFFFFF)
++                liquid -> intArrayOf(0x8CFFFFFF.toInt(), 0x38FFFFFF, 0x10FFFFFF, 0x00FFFFFF)
++                else -> intArrayOf(0x70FFFFFF, 0x30FFFFFF, 0x16FFFFFF, 0x08FFFFFF)
+             }
+         ).apply { cornerRadius = dp(radius).toFloat() }
+         val rim = android.graphics.drawable.GradientDrawable().apply {
+diff -ruN v87/scripts/package-aio-v66.sh merged/scripts/package-aio-v66.sh
+--- v87/scripts/package-aio-v66.sh	2026-11-23 19:45:33.000000000 +0000
++++ merged/scripts/package-aio-v66.sh	2026-11-23 22:09:03.812691705 +0000
+@@ -11,19 +11,35 @@
+ command -v unzip >/dev/null || { echo "unzip belum terpasang"; exit 1; }
+ command -v zip >/dev/null || { echo "zip belum terpasang"; exit 1; }
+ 
++# Fail closed: never package an APK whose package/version cannot be independently read.
+ if command -v apksigner >/dev/null 2>&1; then
+   apksigner verify "$APK" >/dev/null || { echo "Signature APK tidak valid"; exit 1; }
++else
++  echo "PERINGATAN: apksigner tidak tersedia; signature APK belum diverifikasi"
+ fi
+ if command -v apkanalyzer >/dev/null 2>&1; then
++  PKG="$(apkanalyzer manifest application-id "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
+   CODE="$(apkanalyzer manifest version-code "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
+-  [ "$CODE" = "86" ] || { echo "Version code APK harus 86, terdeteksi: ${CODE:-Unknown}"; exit 1; }
++  NAME="$(apkanalyzer manifest version-name "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
++elif command -v aapt >/dev/null 2>&1; then
++  BADGING="$(aapt dump badging "$APK" 2>/dev/null | head -n 1)"
++  PKG="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
++  CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
++  NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
++else
++  echo "apkanalyzer atau aapt wajib tersedia untuk memvalidasi metadata APK"; exit 1
+ fi
++[ "$PKG" = "com.kynos88.rogbattery" ] || { echo "Package APK salah: ${PKG:-Unknown}"; exit 1; }
++[ "$CODE" = "86" ] || { echo "Version code APK harus 86, terdeteksi: ${CODE:-Unknown}"; exit 1; }
++[ "$NAME" = "0.3.9-dev66-v87-cpu-fps-cleanup" ] || { echo "Version name APK tidak cocok: ${NAME:-Unknown}"; exit 1; }
+ 
+ WORK="$(mktemp -d "$HOME/rog-aio-v66.XXXXXX")"
+ trap 'rm -rf "$WORK"' EXIT
+ unzip -q "$BASE_AIO" -d "$WORK"
+ [ -f "$WORK/module.prop" ] || { echo "module.prop AIO tidak ditemukan"; exit 1; }
+ [ -f "$WORK/rog-manager.apk" ] || { echo "rog-manager.apk AIO tidak ditemukan"; exit 1; }
++grep -q '^id=rog_manager_aio$' "$WORK/module.prop" || { echo "ZIP dasar bukan modul ROG MANAGER AIO"; exit 1; }
++[ -d "$WORK/payload/rog" ] || { echo "Payload ROG pada ZIP dasar tidak lengkap"; exit 1; }
+ cp -f "$APK" "$WORK/rog-manager.apk"
+ # The previous V64 archive carried a stale marker (63) despite containing APK84.
+ printf '86\n' > "$WORK/rog-manager.versionCode"
+@@ -32,6 +48,7 @@
+ [ -d "$SRC_PAYLOAD" ] || { echo "Source payload ROG tidak ditemukan: $SRC_PAYLOAD"; exit 1; }
+ for f in util.sh backend.sh game_lib.sh gamed.sh gamed.pre-shim.sh; do
+   [ -s "$SRC_PAYLOAD/$f" ] || { echo "Payload source missing: $f"; exit 1; }
++  sh -n "$SRC_PAYLOAD/$f" || { echo "Sintaks shell payload source gagal: $f"; exit 1; }
+   cp -f "$SRC_PAYLOAD/$f" "$WORK/payload/rog/$f"
+ done
+ 
+@@ -44,6 +61,11 @@
+ (cd "$WORK" && zip -qr -1 "$OUT" .)
+ unzip -tq "$OUT" || { echo "AIO ZIP gagal validasi"; exit 1; }
+ echo "AIO ZIP BERHASIL: $OUT"
+-echo "APK versionCode: ${CODE:-verified-by-build-metadata}"
++PACKAGED_CODE="$(unzip -p "$OUT" rog-manager.versionCode | tr -d '\r\n')"
++[ "$PACKAGED_CODE" = "86" ] || { echo "Marker APK di ZIP salah: $PACKAGED_CODE"; exit 1; }
++PACKAGED_MODULE_CODE="$(unzip -p "$OUT" module.prop | sed -n 's/^versionCode=//p' | head -n 1)"
++[ "$PACKAGED_MODULE_CODE" = "442" ] || { echo "Module versionCode salah: $PACKAGED_MODULE_CODE"; exit 1; }
++[ "$(unzip -p "$OUT" rog-manager.apk | sha256sum | awk '{print $1}')" = "$(sha256sum "$APK" | awk '{print $1}')" ] || { echo "APK dalam AIO tidak identik dengan APK input"; exit 1; }
++echo "APK package=$PKG versionCode=$CODE versionName=$NAME"
+ unzip -p "$OUT" module.prop
+ sha256sum "$OUT"
+diff -ruN v87/tests/rog/run-v87-patch02-tests.sh merged/tests/rog/run-v87-patch02-tests.sh
+--- v87/tests/rog/run-v87-patch02-tests.sh	1970-01-01 00:00:00.000000000 +0000
++++ merged/tests/rog/run-v87-patch02-tests.sh	2026-11-23 22:09:03.822527939 +0000
+@@ -0,0 +1,62 @@
++#!/usr/bin/env bash
++set -euo pipefail
++ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
++B="$ROOT/app/src/main/assets/payload/rog/backend.sh"
++G="$ROOT/app/src/main/assets/payload/rog/gamed.sh"
++TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
++pass=0; fail=0
++ok(){ if [ "$1" = "$2" ]; then echo "PASS $3"; pass=$((pass+1)); else echo "FAIL $3 expected=$2 actual=$1"; fail=$((fail+1)); fi; }
++# Extract only the pure cluster frequency helper from backend.sh and exercise a fake sysfs tree.
++awk '/^cluster_cur_mhz\(\) \{/ {on=1} on {print} on && /^\}/ {exit}' "$B" > "$TMP/fn.sh"
++source "$TMP/fn.sh"
++rd(){ [ -r "$1" ] && { IFS= read -r _v < "$1"; printf '%s' "$_v"; }; }
++SYS="$TMP/sys"; CPU_SYS_ROOT="$SYS"; mkdir -p "$SYS/devices/system/cpu/cpufreq/policy0" "$SYS/devices/system/cpu/cpu0/cpufreq" "$SYS/devices/system/cpu/cpu1/cpufreq" "$SYS/devices/system/cpu/cpu2/cpufreq" "$SYS/devices/system/cpu/cpu3/cpufreq"
++printf '0 1 2 3\n' > "$SYS/devices/system/cpu/cpufreq/policy0/related_cpus"
++printf '300000\n' > "$SYS/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
++printf '600000\n' > "$SYS/devices/system/cpu/cpu1/cpufreq/scaling_cur_freq"
++printf '900000\n' > "$SYS/devices/system/cpu/cpu2/cpufreq/scaling_cur_freq"
++printf '1200000\n' > "$SYS/devices/system/cpu/cpu3/cpufreq/scaling_cur_freq"
++printf '1785600\n' > "$SYS/devices/system/cpu/cpufreq/policy0/scaling_cur_freq"
++actual="$(cluster_cur_mhz "$SYS/devices/system/cpu/cpufreq/policy0")"; ok "$actual" 750 'cluster current uses per-core mean, not policy stale value'
++# Invalid per-core values fall back to policy current only when no valid core exists.
++for n in 0 1 2 3; do : > "$SYS/devices/system/cpu/cpu$n/cpufreq/scaling_cur_freq"; done
++actual="$(cluster_cur_mhz "$SYS/devices/system/cpu/cpufreq/policy0")"; ok "$actual" 1785 'policy-only fallback preserved'
++# Restore function source-level contract: explicit session target wins, resolved config fallback is present,
++# and toast is only reached after actual mode verification.
++grep -q 'PROF_RESTORE_TARGET' "$G" && pass=$((pass+1)) || { echo 'FAIL restore target captured per session'; fail=$((fail+1)); }
++grep -q 'restore_configured_mode' "$G" && pass=$((pass+1)) || { echo 'FAIL restore config resolver'; fail=$((fail+1)); }
++grep -q '_after_mode.*cur_mode' "$G" && pass=$((pass+1)) || { echo 'FAIL restore verifies committed current mode'; fail=$((fail+1)); }
++grep -q 'legacy_sys=' "$G" && pass=$((pass+1)) || { echo 'FAIL restore diagnostics'; fail=$((fail+1)); }
++MAIN="$ROOT/app/src/main/java/com/kynos88/rogbattery/MainActivity.kt"
++grep -q 'glassPerformanceMode = false' "$MAIN" && pass=$((pass+1)) || { echo 'FAIL default glass blur enabled'; fail=$((fail+1)); }
++grep -q 'glassTintPercent = 82' "$MAIN" && pass=$((pass+1)) || { echo 'FAIL translucent glass default'; fail=$((fail+1)); }
++# Execute the actual profile_restore function with controlled stubs: session Battery must win
++# even if the global setting has changed to Balanced after the game started.
++awk '/^profile_restore\(\) \{/ {on=1} on {print} on && /^\}/ {exit}' "$G" > "$TMP/restore.fn"
++cat > "$TMP/restore-test.sh" <<'EOF'
++RESTORE_SETTING=balance
++CURRENT_MODE=gaming
++PROF_BASE=balance
++PROF_RESTORE_TARGET=battery
++PROF_PKG=com.mobile.legends
++PROF_IS_GAME=1
++RECENT_MISSING_SINCE=0
++prof_get(){ case "$1" in RESTORE) echo "$RESTORE_SETTING";; SYS) echo balance;; TOAST) echo 1;; esac; }
++cur_mode(){ echo "$CURRENT_MODE"; }
++set_mode(){ CURRENT_MODE="$1"; return 0; }
++restore_configured_mode(){ case "$RESTORE_SETTING" in battery|balance|gaming) echo "$RESTORE_SETTING";; *) return 1;; esac; }
++glog(){ :; }
++L(){ printf '%s' "$1"; }
++app_short_name(){ echo MLBB; }
++profile_toast(){ TOAST_TEXT="$1"; }
++EOF
++cat "$TMP/restore.fn" >> "$TMP/restore-test.sh"
++cat >> "$TMP/restore-test.sh" <<'EOF'
++profile_restore
++[ "$CURRENT_MODE" = battery ] || exit 11
++case "$TOAST_TEXT" in *"Battery Mode"*) ;; *) exit 12;; esac
++EOF
++if sh "$TMP/restore-test.sh"; then echo 'PASS runtime restore target + toast use captured Battery'; pass=$((pass+1)); else echo 'FAIL runtime restore target + toast'; fail=$((fail+1)); fi
++sh -n "$G"; sh -n "$ROOT/app/src/main/assets/payload/rog/gamed.pre-shim.sh"; sh -n "$B"
++echo "RESULT PASS=$pass FAIL=$fail"
++[ "$fail" -eq 0 ]
+diff -ruN v87/tests/ui/ui4-fkm-integrated-home-check.sh merged/tests/ui/ui4-fkm-integrated-home-check.sh
+--- v87/tests/ui/ui4-fkm-integrated-home-check.sh	2026-11-23 19:45:33.000000000 +0000
++++ merged/tests/ui/ui4-fkm-integrated-home-check.sh	2026-11-23 22:09:03.812120719 +0000
+@@ -14,12 +14,12 @@
+ check 'GPU card opens GPU detail' contains "$MAIN" 'onClick = { showDashboardGpu() }'
+ check 'Memory card opens Memory detail' contains "$MAIN" 'onClick = { showDashboardMemory() }'
+ check 'System card opens System detail' contains "$MAIN" 'onClick = { showDashboardSystem() }'
+-check 'Battery card uses one FKM Battery Monitor action' contains "$MAIN" 'fkmOutlinedButton("Battery Monitor", R.drawable.fkm_ic_settings) { showBatteryMonitorDetail() }'
+-check 'Battery card includes FKM capacity' contains "$MAIN" 'FkmRow("Battery Capacity: $capacityText")'
+-check 'Battery card includes percentage/status/health/temperature' contains "$MAIN" 'FkmRow("Battery Health: ${englishText(batteryHealth())}")'
++check 'Battery card exposes one FKM stats/options action' contains "$MAIN" 'fkmOutlinedButton("STATS & OPTIONS", R.drawable.fkm_ic_settings) { showBatteryMonitorDetail() }'
++check 'Battery card includes learned / FG / design capacity' contains "$MAIN" 'FkmRow("Learned full capacity: $capacityText")' && grep -Fq 'FkmRow("FG estimated capacity: $fgEstimatedText")' "$MAIN" && grep -Fq 'FkmRow("Design capacity: $designCapacityText")' "$MAIN"
++check 'Battery card includes level/status/health/current/voltage/temperature' contains "$MAIN" 'FkmRow("Charge level: $levelText")' && grep -Fq 'FkmRow("Status: ${sensorsNow.status ?: englishText(batteryStatus())}")' "$MAIN" && grep -Fq 'FkmRow("Health: $healthText")' "$MAIN" && grep -Fq 'FkmRow("Current: $currentText")' "$MAIN" && grep -Fq 'FkmRow("Voltage: $voltageText")' "$MAIN" && grep -Fq 'FkmRow("Temperature: $tempRounded")' "$MAIN"
+ check 'RAM uses ActivityManager.MemoryInfo' contains "$READER" 'manager.getMemoryInfo(info)'
+ check 'RAM available uses availMem' contains "$READER" 'info.availMem'
+-check 'zRAM remains kernel-backed' contains "$READER" '/sys/block/zram0/mm_stat'
++check 'zRAM remains kernel-backed via /proc/swaps' contains "$READER" "awk '/zram/"
+ check 'Kernel release and full proc version read' contains "$READER" 'kernel_version=§(cat /proc/version'
+ check 'Kernel build user/host exposed' contains "$READER" 'kernelBuildUserHost'
+ check 'Kernel compiler and build date parsed' contains "$READER" 'kernelCompiler' && grep -Fq 'kernelBuildDate' "$READER"
+@@ -27,6 +27,6 @@
+ check 'Memory detail page exists' contains "$MAIN" 'private fun memoryDetailText()'
+ check 'System detail page exists' contains "$MAIN" 'private fun systemDetailText()'
+ check 'Battery Monitor options remain accessible' contains "$MAIN" 'batteryMonitorDetail.addView(primaryButton("OPTIONS") { showOptions() })'
+-check 'APK version bumped to UI4' contains "$BUILD" 'versionCode = 57' && grep -Fq 'ui4-fkm-integrated-home' "$BUILD"
++check 'V87 APK version metadata' contains "$BUILD" 'versionCode = 86' && grep -Fq '0.3.9-dev66-v87-cpu-fps-cleanup' "$BUILD"
+ echo "RESULT PASS=$pass FAIL=$fail"
+ (( fail == 0 ))

@@ -1,0 +1,434 @@
+diff -ruN -x '*.md' -x '*.diff' hf12/app/build.gradle.kts hf13/app/build.gradle.kts
+--- hf12/app/build.gradle.kts	2026-11-27 08:47:30.000000000 +0700
++++ hf13/app/build.gradle.kts	2026-11-27 10:34:04.891256353 +0700
+@@ -10,8 +10,8 @@
+         applicationId = "com.kynos88.rogbattery"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 94
+-        versionName = "0.3.9-dev74-v89.1-hotfix12-app-profile-daemon"
++        versionCode = 95
++        versionName = "0.3.9-dev75-v89.1-hotfix13-app-profile-daemon"
+     }
+ 
+     buildTypes {
+diff -ruN -x '*.md' -x '*.diff' hf12/app/src/main/assets/payload/rog/mode.sh hf13/app/src/main/assets/payload/rog/mode.sh
+--- hf12/app/src/main/assets/payload/rog/mode.sh	2026-11-26 11:10:00.000000000 +0700
++++ hf13/app/src/main/assets/payload/rog/mode.sh	2026-11-27 10:33:59.421078856 +0700
+@@ -51,17 +51,22 @@
+     [ -n "$_govs" ] && info_set GOV_SUM "$_govs"
+ }
+ 
++# Satu apply memakan 3-6 detik di perangkat (mode-timing.log), jadi tunggu sampai
++# sekitar 15 detik. Lock tidak pernah dicuri atau dihapus paksa; PID pemilik hanya
++# dicatat agar lock yang tertinggal bisa dibuktikan stale atau valid saat diagnosis.
+ tries=0
+ while ! mkdir "$LOCK" 2>/dev/null; do
+     tries=$((tries + 1))
+-    if [ "$tries" -ge 10 ]; then
++    if [ "$tries" -ge 75 ]; then
+         # Never steal/remove a lock that may belong to another active apply.
+-        echo "Anymore ROG: mode apply dibatalkan; lock masih dipakai ($LOCK). Coba lagi." >&2
++        _lock_owner=$(cat "$LOCK/pid" 2>/dev/null)
++        echo "Anymore ROG: mode apply dibatalkan; lock masih dipakai ($LOCK; owner=${_lock_owner:-unknown}). Coba lagi." >&2
+         exit 1
+     fi
+-    sleep 0.2 2>/dev/null || sleep 1
++    if ! sleep 0.2 2>/dev/null; then sleep 1; tries=$((tries + 4)); fi
+ done
+-trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
++printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null
++trap 'rm -f "$LOCK/pid" 2>/dev/null; rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+ 
+ # Kynos88 — select the highest-priority I/O scheduler actually exposed by each
+ # block device. Availability differs by device/kernel; never force an absent option.
+diff -ruN -x '*.md' -x '*.diff' hf12/app/src/main/assets/payload/rog/service.sh hf13/app/src/main/assets/payload/rog/service.sh
+--- hf12/app/src/main/assets/payload/rog/service.sh	2026-11-27 08:47:30.000000000 +0700
++++ hf13/app/src/main/assets/payload/rog/service.sh	2026-11-27 10:33:53.572740625 +0700
+@@ -141,66 +141,85 @@
+ sh "$MODDIR/toast_install.sh" >/dev/null 2>&1 &
+ 
+ 
+-# Daemon profil per-app — singleton supervision (Hotfix12).
+-# Hanya proses dengan argv tepat ke MODDIR/gamed.sh yang dianggap daemon ini.
++# Daemon profil per-app — singleton supervision (Hotfix13).
++# Lock dan PID file milik gamed.sh berada di $DATA (lihat gamed.sh: PIDF/LOCKDIR),
++# BUKAN di $MODDIR. Hanya proses dengan argv tepat ke $MODDIR/gamed.sh yang
++# dianggap daemon ini; tidak ada PID lain yang pernah dibunuh.
++# BEGIN gamed supervision
++GAMED_LOCKDIR="$DATA/.gamed.lock"
++GAMED_PIDF="$DATA/gamed.pid"
+ gamed_cmdline_is_exact() {
+     _gce_pid="$1"
+     [ -r "/proc/$_gce_pid/cmdline" ] || return 1
+     _gce_cmd=$(tr '\000' ' ' < "/proc/$_gce_pid/cmdline" 2>/dev/null)
++    # cmdline berakhir dengan NUL, sehingga hasil tr berakhir dengan satu spasi.
++    _gce_cmd=${_gce_cmd% }
+     case "$_gce_cmd" in
+         "sh $MODDIR/gamed.sh"|"/system/bin/sh $MODDIR/gamed.sh"|"$MODDIR/gamed.sh") return 0 ;;
+     esac
+     return 1
+ }
++# Daftar PID daemon (argv tepat). grep -l menyaring kandidat dalam satu proses
++# agar tidak membaca ratusan /proc/PID/cmdline lewat subshell.
++gamed_pids() {
++    for _gp_file in $(grep -sl 'gamed\.sh' /proc/[0-9]*/cmdline 2>/dev/null); do
++        _gp_pid=${_gp_file#/proc/}
++        _gp_pid=${_gp_pid%/cmdline}
++        gamed_cmdline_is_exact "$_gp_pid" && printf '%s\n' "$_gp_pid"
++    done
++}
+ gamed_lock_owner() {
+-    _glo=$(cat "$MODDIR/.gamed.lock/pid" 2>/dev/null)
++    _glo=$(cat "$GAMED_LOCKDIR/pid" 2>/dev/null)
+     case "$_glo" in ''|*[!0-9]*) return 1;; esac
+     gamed_cmdline_is_exact "$_glo" || return 1
+     printf '%s\n' "$_glo"
+ }
+ gamed_alive() {
+     _ga_owner=$(gamed_lock_owner) || return 1
+-    printf '%s\n' "$_ga_owner" > "$DATA/gamed.pid" 2>/dev/null
++    [ "$(cat "$GAMED_PIDF" 2>/dev/null)" = "$_ga_owner" ] || printf '%s\n' "$_ga_owner" > "$GAMED_PIDF" 2>/dev/null
+     return 0
+ }
+ stop_gamed_duplicates() {
+     _sgd_keep="$1"
+-    for _sgd_proc in /proc/[0-9]*; do
+-        [ -d "$_sgd_proc" ] || continue
+-        _sgd_pid=${_sgd_proc##*/}
++    for _sgd_pid in $(gamed_pids); do
+         [ "$_sgd_pid" = "$_sgd_keep" ] && continue
++        kill "$_sgd_pid" 2>/dev/null
++        _sgd_wait=0
++        while [ "$_sgd_wait" -lt 3 ] && gamed_cmdline_is_exact "$_sgd_pid"; do
++            sleep 1
++            _sgd_wait=$((_sgd_wait + 1))
++        done
+         if gamed_cmdline_is_exact "$_sgd_pid"; then
+-            kill "$_sgd_pid" 2>/dev/null
+-            _sgd_wait=0
+-            while [ "$_sgd_wait" -lt 3 ] && gamed_cmdline_is_exact "$_sgd_pid"; do
+-                sleep 1
+-                _sgd_wait=$((_sgd_wait + 1))
+-            done
+-            if gamed_cmdline_is_exact "$_sgd_pid"; then
+-                kill -9 "$_sgd_pid" 2>/dev/null
+-            fi
++            kill -9 "$_sgd_pid" 2>/dev/null
+         fi
+     done
+ }
+ start_gamed() {
+     [ ! -f "$MODDIR/.uninstalling" ] || return 1
+     if gamed_alive; then
+-        _sg_owner=$(gamed_lock_owner)
+-        stop_gamed_duplicates "$_sg_owner"
++        stop_gamed_duplicates "$(gamed_lock_owner)"
+         return 0
+     fi
+-    # No verified lock owner: remove orphan instances and stale lock only.
++    # Proses gamed.sh bisa sedang menerbitkan lock-nya (mkdir lalu tulis PID).
++    # Beri jeda sebelum menganggapnya orphan.
++    if [ -n "$(gamed_pids)" ]; then
++        sleep 2
++        if gamed_alive; then
++            stop_gamed_duplicates "$(gamed_lock_owner)"
++            return 0
++        fi
++    fi
++    # Tidak ada pemilik lock yang terverifikasi: bersihkan instance orphan dan lock stale saja.
+     stop_gamed_duplicates ""
+-    rm -f "$MODDIR/.gamed.lock/pid" 2>/dev/null
+-    rmdir "$MODDIR/.gamed.lock" 2>/dev/null
+-    rm -f "$DATA/gamed.pid" 2>/dev/null
++    rm -f "$GAMED_LOCKDIR/pid" 2>/dev/null
++    rmdir "$GAMED_LOCKDIR" 2>/dev/null
++    rm -f "$GAMED_PIDF" 2>/dev/null
+     nohup sh "$MODDIR/gamed.sh" >> "$DATA/gamed-supervisor.log" 2>&1 &
+     _try=0
+     while [ "$_try" -lt 8 ]; do
+         sleep 1
+         if gamed_alive; then
+-            _sg_owner=$(gamed_lock_owner)
+-            stop_gamed_duplicates "$_sg_owner"
++            stop_gamed_duplicates "$(gamed_lock_owner)"
+             return 0
+         fi
+         _try=$((_try + 1))
+@@ -208,6 +227,7 @@
+     printf '[%s] ERROR|gamed_start_failed\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" >> "$DATA/gamed-supervisor.log" 2>/dev/null
+     return 1
+ }
++# END gamed supervision
+ start_gamed
+ (
+     while [ ! -f "$MODDIR/.uninstalling" ]; do
+@@ -217,8 +237,7 @@
+             printf '[%s] WARN|gamed_not_alive|restart\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" >> "$DATA/gamed-supervisor.log" 2>/dev/null
+             start_gamed
+         else
+-            _sg_owner=$(gamed_lock_owner)
+-            stop_gamed_duplicates "$_sg_owner"
++            stop_gamed_duplicates "$(gamed_lock_owner)"
+         fi
+     done
+ ) >/dev/null 2>&1 &
+diff -ruN -x '*.md' -x '*.diff' hf12/build-termux.sh hf13/build-termux.sh
+--- hf12/build-termux.sh	2026-11-27 08:47:30.000000000 +0700
++++ hf13/build-termux.sh	2026-11-27 10:34:04.893417718 +0700
+@@ -14,13 +14,13 @@
+ if command -v apkanalyzer >/dev/null 2>&1; then
+   CODE="$(apkanalyzer manifest version-code "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
+   NAME="$(apkanalyzer manifest version-name "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
+-  [ "$CODE" = "94" ] || { echo "Version code salah: $CODE"; exit 1; }
+-  [ "$NAME" = "0.3.9-dev74-v89.1-hotfix12-app-profile-daemon" ] || { echo "Version name salah: $NAME"; exit 1; }
++  [ "$CODE" = "95" ] || { echo "Version code salah: $CODE"; exit 1; }
++  [ "$NAME" = "0.3.9-dev75-v89.1-hotfix13-app-profile-daemon" ] || { echo "Version name salah: $NAME"; exit 1; }
+   echo "APK versionCode=$CODE versionName=$NAME"
+ fi
+ if command -v apksigner >/dev/null 2>&1; then apksigner verify --verbose "$APK"; fi
+ if [ -d /sdcard/Download ]; then
+-  cp "$APK" /sdcard/Download/rog-manager-v89.1-hotfix12-app-profile-daemon.apk
+-  echo 'Salinan: /sdcard/Download/rog-manager-v89.1-hotfix12-app-profile-daemon.apk'
+-  sha256sum /sdcard/Download/rog-manager-v89.1-hotfix12-app-profile-daemon.apk
++  cp "$APK" /sdcard/Download/rog-manager-v89.1-hotfix13-app-profile-daemon.apk
++  echo 'Salinan: /sdcard/Download/rog-manager-v89.1-hotfix13-app-profile-daemon.apk'
++  sha256sum /sdcard/Download/rog-manager-v89.1-hotfix13-app-profile-daemon.apk
+ fi
+diff -ruN -x '*.md' -x '*.diff' hf12/scripts/package-aio-v67-hotfix13.sh hf13/scripts/package-aio-v67-hotfix13.sh
+--- hf12/scripts/package-aio-v67-hotfix13.sh	1970-01-01 07:00:00.000000000 +0700
++++ hf13/scripts/package-aio-v67-hotfix13.sh	2026-11-27 10:34:42.300350681 +0700
+@@ -0,0 +1,99 @@
++#!/data/data/com.termux/files/usr/bin/bash
++# ROG MANAGER — paket jembatan AIO untuk Hotfix13 (App Profile daemon).
++# Mengambil ZIP AIO V66 (module versionCode 443) sebagai basis, mengganti payload ROG
++# dari source ini, menaikkan STAGE_VERSION 25 -> 26 dan menanam APK Hotfix13.
++# Ini hanya jembatan sementara selama modul AIO masih memiliki runtime.
++set -euo pipefail
++
++ROOT="$(cd "$(dirname "$0")/.." && pwd)"
++APK="${1:-/sdcard/Download/rog-manager-v89.1-hotfix13-app-profile-daemon.apk}"
++BASE_AIO="${2:-/sdcard/Download/ROGMANAGER-AIO-V66-KSU-APK87-HOTFIX05-GLASS-STUDIO.zip}"
++OUT="${3:-/sdcard/Download/ROGMANAGER-AIO-V67-KSU-APK95-HOTFIX13-APP-PROFILE-DAEMON.zip}"
++WANT_CODE="95"
++WANT_NAME="0.3.9-dev75-v89.1-hotfix13-app-profile-daemon"
++MODULE_CODE="445"
++MODULE_VERSION="0.4.0-aio4.8-V66-V95-HOTFIX13-APP-PROFILE-DAEMON"
++
++[ -s "$APK" ] || { echo "APK tidak ditemukan: $APK"; exit 1; }
++[ -s "$BASE_AIO" ] || { echo "AIO ZIP dasar tidak ditemukan: $BASE_AIO"; exit 1; }
++command -v unzip >/dev/null || { echo "unzip belum terpasang"; exit 1; }
++command -v zip >/dev/null || { echo "zip belum terpasang"; exit 1; }
++
++# Fail closed: never package an APK whose package/version cannot be independently read.
++if command -v apksigner >/dev/null 2>&1; then
++  apksigner verify "$APK" >/dev/null || { echo "Signature APK tidak valid"; exit 1; }
++else
++  echo "PERINGATAN: apksigner tidak tersedia; signature APK belum diverifikasi"
++fi
++if command -v apkanalyzer >/dev/null 2>&1; then
++  PKG="$(apkanalyzer manifest application-id "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
++  CODE="$(apkanalyzer manifest version-code "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
++  NAME="$(apkanalyzer manifest version-name "$APK" 2>/dev/null | tail -n 1 | tr -d '\r')"
++elif command -v aapt >/dev/null 2>&1; then
++  BADGING="$(aapt dump badging "$APK" 2>/dev/null | head -n 1)"
++  PKG="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
++  CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
++  NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
++else
++  echo "apkanalyzer atau aapt wajib tersedia untuk memvalidasi metadata APK"; exit 1
++fi
++[ "$PKG" = "com.kynos88.rogbattery" ] || { echo "Package APK salah: ${PKG:-Unknown}"; exit 1; }
++[ "$CODE" = "$WANT_CODE" ] || { echo "Version code APK harus $WANT_CODE, terdeteksi: ${CODE:-Unknown}"; exit 1; }
++[ "$NAME" = "$WANT_NAME" ] || { echo "Version name APK tidak cocok: ${NAME:-Unknown}"; exit 1; }
++
++WORK="$(mktemp -d "${TMPDIR:-$HOME}/rog-aio-v67.XXXXXX")"
++trap 'rm -rf "$WORK"' EXIT
++unzip -q "$BASE_AIO" -d "$WORK"
++[ -f "$WORK/module.prop" ] || { echo "module.prop AIO tidak ditemukan"; exit 1; }
++[ -f "$WORK/rog-manager.apk" ] || { echo "rog-manager.apk AIO tidak ditemukan"; exit 1; }
++grep -q '^id=rog_manager_aio$' "$WORK/module.prop" || { echo "ZIP dasar bukan modul ROG MANAGER AIO"; exit 1; }
++BASE_MODULE_CODE="$(sed -n 's/^versionCode=//p' "$WORK/module.prop" | head -n 1)"
++[ "$BASE_MODULE_CODE" = "443" ] || { echo "Basis AIO harus V66 code 443 (AIO v4.6): ${BASE_MODULE_CODE:-Unknown}"; exit 1; }
++BASE_APK_CODE="$(cat "$WORK/rog-manager.versionCode" 2>/dev/null | tr -d '\r\n')"
++[ "$BASE_APK_CODE" = "87" ] || { echo "Marker APK basis V66 harus 87: ${BASE_APK_CODE:-Unknown}"; exit 1; }
++[ -d "$WORK/payload/rog" ] || { echo "Payload ROG pada ZIP dasar tidak lengkap"; exit 1; }
++
++# Naikkan penanda staging; staging per-file atomik, config/riwayat tidak ditimpa, backup dibuat dulu.
++if grep -q '^STAGE_VERSION=25$' "$WORK/service.sh"; then
++  sed -i 's/^STAGE_VERSION=25$/STAGE_VERSION=26/' "$WORK/service.sh"
++elif ! grep -q '^STAGE_VERSION=26$' "$WORK/service.sh"; then
++  echo "STAGE_VERSION basis tidak dikenal; batalkan tanpa mengemas"; exit 1
++fi
++grep -q '^STAGE_VERSION=26$' "$WORK/service.sh" || { echo "AIO service staging gagal dinaikkan ke 26"; exit 1; }
++# Samakan tes staging bawaan dengan nilai yang benar-benar dihasilkan paket ini.
++sed -i -E 's/ (24|25)$/ 26/; s/aio-stage-(24|25)-/aio-stage-26-/; s/ (438|443)$/ '"$MODULE_CODE"'/' "$WORK/tests/stage-test.sh"
++
++cp -f "$APK" "$WORK/rog-manager.apk"
++printf '%s\n' "$WANT_CODE" > "$WORK/rog-manager.versionCode"
++chmod 0644 "$WORK/rog-manager.versionCode"
++
++SRC_PAYLOAD="$ROOT/app/src/main/assets/payload/rog"
++[ -d "$SRC_PAYLOAD" ] || { echo "Source payload ROG tidak ditemukan: $SRC_PAYLOAD"; exit 1; }
++for f in util.sh backend.sh game_lib.sh gamed.sh gamed.pre-shim.sh mode.sh spoof.sh preset.sh tuning.sh tuning_common.sh tuning_engine.sh toast_install.sh customize.sh service.sh module.prop NOTICE.txt; do
++  [ -s "$SRC_PAYLOAD/$f" ] || { echo "Payload source missing: $f"; exit 1; }
++  sh -n "$SRC_PAYLOAD/$f" || { echo "Sintaks shell payload source gagal: $f"; exit 1; }
++  cp -f "$SRC_PAYLOAD/$f" "$WORK/payload/rog/$f"
++done
++grep -q 'BEGIN gamed supervision' "$WORK/payload/rog/service.sh" || { echo "service.sh payload bukan versi Hotfix13"; exit 1; }
++grep -q 'GAMED_LOCKDIR="\$DATA/.gamed.lock"' "$WORK/payload/rog/service.sh" || { echo "service.sh payload memakai path lock yang salah"; exit 1; }
++
++sed -i "s/^version=.*/version=$MODULE_VERSION/" "$WORK/module.prop"
++sed -i "s/^versionCode=.*/versionCode=$MODULE_CODE/" "$WORK/module.prop"
++sed -i 's/^description=.*/description=All-in-one gaming, battery, charging, and device management module for KernelSU./' "$WORK/module.prop"
++
++# Jalankan tes staging bawaan terhadap isi paket sebelum dikemas.
++( cd "$WORK" && sh tests/stage-test.sh > "$WORK/.stage-test.out" 2>&1 ) || { cat "$WORK/.stage-test.out"; echo "Tes staging AIO gagal; paket dibatalkan"; exit 1; }
++tail -n 1 "$WORK/.stage-test.out"
++rm -f "$WORK/.stage-test.out"
++
++mkdir -p "$(dirname "$OUT")"
++rm -f "$OUT"
++(cd "$WORK" && zip -qr -1 "$OUT" .)
++unzip -tq "$OUT" || { echo "AIO ZIP gagal validasi"; exit 1; }
++echo "AIO ZIP BERHASIL: $OUT"
++[ "$(unzip -p "$OUT" rog-manager.versionCode | tr -d '\r\n')" = "$WANT_CODE" ] || { echo "Marker APK di ZIP salah"; exit 1; }
++[ "$(unzip -p "$OUT" module.prop | sed -n 's/^versionCode=//p' | head -n 1)" = "$MODULE_CODE" ] || { echo "Module versionCode salah"; exit 1; }
++[ "$(unzip -p "$OUT" rog-manager.apk | sha256sum | awk '{print $1}')" = "$(sha256sum "$APK" | awk '{print $1}')" ] || { echo "APK dalam AIO tidak identik dengan APK input"; exit 1; }
++echo "APK package=$PKG versionCode=$CODE versionName=$NAME"
++unzip -p "$OUT" module.prop
++sha256sum "$OUT"
+diff -ruN -x '*.md' -x '*.diff' hf12/tests/rog/run-hotfix13-supervisor-tests.sh hf13/tests/rog/run-hotfix13-supervisor-tests.sh
+--- hf12/tests/rog/run-hotfix13-supervisor-tests.sh	1970-01-01 07:00:00.000000000 +0700
++++ hf13/tests/rog/run-hotfix13-supervisor-tests.sh	2026-11-27 10:35:06.877409834 +0700
+@@ -0,0 +1,118 @@
++#!/usr/bin/env bash
++# Hotfix13: uji supervisor App Profile dengan proses nyata (gamed.sh asli + fungsi supervisor
++# diekstrak dari service.sh) dan lock .applying milik mode.sh. Tidak menyentuh /data/adb.
++set -u
++ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
++ROG="$ROOT/app/src/main/assets/payload/rog"
++T="$(mktemp -d)"
++PASS=0; FAIL=0
++ok(){ if [ "$2" = "$3" ]; then echo "PASS $1"; PASS=$((PASS+1)); else echo "FAIL $1 expected=[$3] got=[$2]"; FAIL=$((FAIL+1)); fi; }
++cleanup(){ pkill -f "$T/rt/gamed.sh" 2>/dev/null; pkill -f "$T/rt/mode-hold" 2>/dev/null; rm -rf "$T"; }
++trap cleanup EXIT
++
++# Runtime sandbox memakai skrip asli; ROG_MANAGER_RUNTIME mengarahkan game_lib.sh ke sini.
++RT="$T/rt"; mkdir -p "$RT/config"
++for f in util.sh game_lib.sh gamed.sh mode.sh backend.sh; do cp "$ROG/$f" "$RT/$f"; done
++export ROG_MANAGER_RUNTIME="$RT"
++# Daemon palsu butuh dumpsys; tanpa dumpsys, get_fg kosong dan loop tetap hidup. Matikan profil.
++printf 'ON=0\nRESTORE=balance\nTOAST=0\n' > "$RT/config/app_profiles"
++echo balance > "$RT/config/current_mode"
++
++# Ambil fungsi supervisor persis dari service.sh.
++sed -n '/^# BEGIN gamed supervision/,/^# END gamed supervision/p' "$ROG/service.sh" > "$T/supervision.sh"
++MODDIR="$RT"; DATA="$RT/config"
++. "$T/supervision.sh"
++count_gamed(){ gamed_pids | wc -l | tr -d ' '; }
++
++# 1. Tidak ada referensi lock di $MODDIR; semuanya di $DATA.
++ok lock_path_uses_DATA "$(grep -c 'MODDIR/.gamed.lock' "$ROG/service.sh")" 0
++ok lock_var_defined "$(grep -c '^GAMED_LOCKDIR="\$DATA/.gamed.lock"' "$ROG/service.sh")" 1
++
++# 2. Matcher tahan spasi: daemon nyata terdeteksi.
++start_gamed; rc=$?
++ok start_rc "$rc" 0
++ok one_daemon_after_start "$(count_gamed)" 1
++P1=$(cat "$DATA/gamed.pid")
++ok pidfile_equals_lock "$(cat "$DATA/.gamed.lock/pid")" "$P1"
++ok exact_cmdline_matches_real_daemon "$(gamed_cmdline_is_exact "$P1" && echo yes)" yes
++ok gamed_alive_true "$(gamed_alive && echo yes)" yes
++
++# 3. Daemon sehat tidak dibunuh atau di-restart oleh panggilan start_gamed berulang.
++for _ in 1 2 3; do start_gamed; done
++ok same_pid_after_repeat "$(cat "$DATA/gamed.pid")" "$P1"
++ok still_one_daemon "$(count_gamed)" 1
++ok daemon_not_killed "$(kill -0 "$P1" 2>/dev/null && echo alive)" alive
++
++# 4. PID file dipulihkan dari pemilik lock terverifikasi.
++rm -f "$DATA/gamed.pid"; gamed_alive
++ok pidfile_repaired "$(cat "$DATA/gamed.pid")" "$P1"
++echo 99999 > "$DATA/gamed.pid"; gamed_alive
++ok pidfile_stale_corrected "$(cat "$DATA/gamed.pid")" "$P1"
++
++# 5. Proses lain bernama mirip tidak dianggap daemon (exact match).
++cp "$ROG/gamed.sh" "$T/other-gamed.sh"; printf '#!/bin/sh\nsleep 30\n' > "$T/other-gamed.sh"
++sh "$T/other-gamed.sh" & OTHER=$!
++sleep 0.3
++ok lookalike_not_matched "$(gamed_cmdline_is_exact "$OTHER" && echo yes || echo no)" no
++kill "$OTHER" 2>/dev/null
++
++# 6. Duplikat (argv tepat, tanpa lock) dihentikan; pemilik lock dipertahankan.
++printf '#!/bin/sh\ntrap "exit 0" TERM\nwhile :; do sleep 1; done\n' > "$T/dup.sh"
++cp "$T/dup.sh" "$RT/gamed-dup-src.sh"
++# Duplikat sejati = proses 'sh $RT/gamed.sh' kedua; gamed.sh asli keluar sendiri karena lock aktif.
++sh "$RT/gamed.sh" >/dev/null 2>&1 & sleep 2
++ok second_instance_exits_by_itself "$(count_gamed)" 1
++stop_gamed_duplicates "$P1"
++ok owner_kept_after_stop_dups "$(kill -0 "$P1" 2>/dev/null && echo alive)" alive
++
++# 7. Daemon mati (SIGKILL, lock stale): supervisor memulihkan tepat satu daemon baru.
++kill -9 "$P1"; sleep 0.5
++ok stale_lock_means_not_alive "$(gamed_alive && echo yes || echo no)" no
++start_gamed; rc=$?
++ok restart_rc "$rc" 0
++P2=$(cat "$DATA/gamed.pid")
++ok new_pid_differs "$([ "$P2" != "$P1" ] && echo yes)" yes
++ok one_daemon_after_recovery "$(count_gamed)" 1
++ok lock_matches_new_pid "$(cat "$DATA/.gamed.lock/pid")" "$P2"
++
++# 8. SIGTERM membersihkan lock dan PID file (trap EXIT dijalankan).
++kill "$P2"; sleep 1.5
++ok no_daemon_after_term "$(count_gamed)" 0
++ok pidfile_removed_after_term "$([ -e "$DATA/gamed.pid" ] && echo present || echo gone)" gone
++ok lockdir_removed_after_term "$([ -d "$DATA/.gamed.lock" ] && echo present || echo gone)" gone
++
++# 9. Penanda .uninstalling menghentikan start.
++touch "$RT/.uninstalling"
++ok no_start_when_uninstalling "$(start_gamed; echo $?)" 1
++rm -f "$RT/.uninstalling"
++
++# 10. mode.sh: lock .applying menunggu pemilik yang sah, mencatat PID, dan tidak dicuri.
++LOCK="$RT/.applying"
++mkdir "$LOCK"; echo 4242 > "$LOCK/pid"
++ok lock_wait_is_long "$(grep -c '"\$tries" -ge 75' "$ROG/mode.sh")" 1
++ok lock_owner_recorded "$(grep -c "printf '%s\\\\n' \"\\\$\\\$\" > \"\\\$LOCK/pid\"" "$ROG/mode.sh")" 1
++# Lepas lock setelah 2 detik: mode.sh harus menunggu (bukan gagal di 2 detik) lalu berhasil mengambil lock.
++mkdir -p "$RT/preset-stub"; cat > "$RT/preset.sh" <<'STUB'
++#!/bin/sh
++echo "OK|stub"
++exit 0
++STUB
++cp "$ROG/tuning_common.sh" "$RT/" 2>/dev/null; printf '#!/bin/sh\necho SKIPPED\n' > "$RT/tuning_engine.sh"
++( sleep 2; rm -f "$LOCK/pid"; rmdir "$LOCK" ) &
++START=$(date +%s)
++ROG_SYS_ROOT="$T/sys" sh "$RT/mode.sh" balance >"$T/mode.out" 2>&1; MRC=$?
++ELAPSED=$(( $(date +%s) - START ))
++ok mode_waited_for_lock_then_applied_rc "$MRC" 0
++ok mode_waited_more_than_old_2s "$([ "$ELAPSED" -ge 2 ] && echo yes)" yes
++ok lock_released_after_mode "$([ -e "$LOCK" ] && echo present || echo gone)" gone
++
++# 11. Lock yang tidak pernah dilepas: mode.sh menyerah (tanpa mencuri) dan melaporkan owner.
++mkdir "$LOCK"; echo 4242 > "$LOCK/pid"
++ROG_SYS_ROOT="$T/sys" timeout 60 sh "$RT/mode.sh" balance >"$T/mode2.out" 2>&1; MRC2=$?
++ok mode_gives_up_rc "$MRC2" 1
++ok mode_reports_owner "$(grep -c 'owner=4242' "$T/mode2.out")" 1
++ok lock_not_stolen "$([ -d "$LOCK" ] && cat "$LOCK/pid")" 4242
++
++for f in "$ROG/service.sh" "$ROG/mode.sh" "$ROG/gamed.sh"; do sh -n "$f" || { echo "FAIL syntax $f"; FAIL=$((FAIL+1)); }; done
++echo "RESULT PASS=$PASS FAIL=$FAIL"
++[ "$FAIL" -eq 0 ]
+diff -ruN -x '*.md' -x '*.diff' hf12/tests/v891-merge-regression.sh hf13/tests/v891-merge-regression.sh
+--- hf12/tests/v891-merge-regression.sh	2026-11-26 14:53:58.000000000 +0700
++++ hf13/tests/v891-merge-regression.sh	2026-11-27 10:34:04.899870429 +0700
+@@ -45,7 +45,7 @@
+ ok wallpaper_cancel_restore "$(grep -c 'if (!studioChangesCommitted)' "$MAIN")" 1
+ ok wallpaper_atomic_commit "$(grep -c 'android.system.Os.rename' "$MAIN")" 1
+ ok custom_wallpaper_palette_overlay "$(grep -c 'Keep the selected wallpaper as the bottom layer' "$MAIN")" 1
+-ok app_version_code "$(grep -E 'versionCode = ' "$ROOT/app/build.gradle.kts" | sed 's/[^0-9]//g')" 92
++ok app_version_code "$(grep -E 'versionCode = ' "$ROOT/app/build.gradle.kts" | sed 's/[^0-9]//g')" 95
+ ok standalone_payload_version "$(grep '^VERSION=' "$ROOT/app/src/main/assets/payload/install-root.sh" | cut -d= -f2)" 26
+ ok installer_payload_version "$(grep 'PAYLOAD_VERSION =' "$ROOT/app/src/main/java/com/kynos88/rogbattery/RootEngineInstaller.kt" | sed 's/[^0-9]//g')" 26
+ ok aio_stage_version "$(grep -c 'sed -i .*STAGE_VERSION=25.*STAGE_VERSION=26' "$ROOT/scripts/package-aio-v66.sh")" 1
