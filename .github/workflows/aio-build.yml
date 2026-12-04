@@ -1,0 +1,103 @@
+
+name: ROG MANAGER - AIO ZIP Build
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - "feature/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rog-manager-aio-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-aio:
+    name: Build and validate AIO ZIP
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.8.2"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK components
+        run: |
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build APK
+        working-directory: ROGMANAGER-8.8.1-BETA-0.5
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Validate APK and source pairing
+        working-directory: ROGMANAGER-8.8.1-BETA-0.5
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+
+          CODE="$(apkanalyzer manifest version-code "$APK")"
+          NAME="$(apkanalyzer manifest version-name "$APK")"
+
+          test "$CODE" = "891"
+          test "$NAME" = "8.8.1 Beta-0.5"
+
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
+          bash tests/apk-source-pairing-check.sh "$APK"
+
+      - name: Build AIO ZIP
+        working-directory: ROGMANAGER-8.8.1-BETA-0.5
+        run: |
+          set -euo pipefail
+          mkdir -p ../dist
+          bash scripts/package-aio-hf15-r2.sh \
+            app/build/outputs/apk/debug/app-debug.apk \
+            ../ROGMANAGER-AIO-KSU-8.8.1-BETA-0.5-BASE.zip \
+            ../dist/ROGMANAGER-AIO-KSU-8.8.1-BETA-0.5.zip
+
+      - name: Verify final AIO ZIP
+        run: |
+          set -euo pipefail
+          ZIP="dist/ROGMANAGER-AIO-KSU-8.8.1-BETA-0.5.zip"
+          test -s "$ZIP"
+          unzip -tq "$ZIP"
+          unzip -p "$ZIP" module.prop | grep -qx 'id=rog_manager_aio'
+          unzip -p "$ZIP" module.prop | grep -qx 'version=8.8.1 Beta-0.5'
+          unzip -p "$ZIP" module.prop | grep -qx 'versionCode=460'
+          unzip -p "$ZIP" rog-manager.versionCode | grep -qx '891'
+          sha256sum "$ZIP" | tee dist/SHA256SUMS.txt
+
+      - name: Upload AIO release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ROGMANAGER-AIO-KSU-8.8.1-BETA-0.5
+          path: |
+            dist/ROGMANAGER-AIO-KSU-8.8.1-BETA-0.5.zip
+            dist/SHA256SUMS.txt
+            ROGMANAGER-8.8.1-BETA-0.5/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+          
