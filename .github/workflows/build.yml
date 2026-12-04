@@ -1,0 +1,79 @@
+name: ROG MANAGER - APK Build
+
+on:
+push:
+branches:
+- main
+- develop
+- "feature/**"
+pull_request:
+branches:
+- main
+workflow_dispatch:
+
+permissions:
+contents: read
+
+concurrency:
+group: rog-manager-build-${{ github.ref }}
+cancel-in-progress: true
+
+jobs:
+build-apk:
+name: Compile and validate APK
+runs-on: ubuntu-latest
+
+steps:
+  - name: Checkout source
+    uses: actions/checkout@v4
+
+  - name: Set up JDK 21
+    uses: actions/setup-java@v4
+    with:
+      distribution: temurin
+      java-version: "21"
+
+  - name: Set up Gradle
+    uses: gradle/actions/setup-gradle@v4
+    with:
+      gradle-version: "9.8.2"
+
+  - name: Set up Android SDK
+    uses: android-actions/setup-android@v3
+
+  - name: Install Android SDK components
+    run: |
+      sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+  - name: Build debug APK
+    working-directory: ROGMANAGER-8.8.1-BETA-0.5
+    run: |
+      gradle --no-daemon :app:assembleDebug
+
+  - name: Validate APK output
+    working-directory: ROGMANAGER-8.8.1-BETA-0.5
+    run: |
+      set -euo pipefail
+
+      APK="app/build/outputs/apk/debug/app-debug.apk"
+      test -s "$APK"
+
+      CODE="$(apkanalyzer manifest version-code "$APK")"
+      NAME="$(apkanalyzer manifest version-name "$APK")"
+
+      echo "APK versionCode=$CODE"
+      echo "APK versionName=$NAME"
+
+      test "$CODE" = "891"
+      test "$NAME" = "8.8.1 Beta-0.5"
+
+      apksigner verify --verbose "$APK"
+      sha256sum "$APK"
+
+  - name: Upload APK artifact
+    uses: actions/upload-artifact@v4
+    with:
+      name: ROGMANAGER-8.8.1-BETA-0.5-APK
+      path: ROGMANAGER-8.8.1-BETA-0.5/app/build/outputs/apk/debug/app-debug.apk
+      if-no-files-found: error
+      retention-days: 14
