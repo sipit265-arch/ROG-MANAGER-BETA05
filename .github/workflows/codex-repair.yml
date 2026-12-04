@@ -1,0 +1,82 @@
+
+name: ROG MANAGER - Codex AI Repair
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "Instruksi audit atau perbaikan"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: rog-codex-repair
+  cancel-in-progress: false
+
+jobs:
+  codex-repair:
+    name: Codex Audit and Repair
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run Codex
+        uses: openai/codex-action@v1
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          permission-profile: ":workspace"
+          prompt: |
+            You are the senior Android engineer for ROG MANAGER.
+
+            Repository: sipit265-arch/ROG-MANAGER-BETA05
+            Main source: ROGMANAGER-8.8.1-BETA-0.5/
+
+            USER TASK:
+            ${{ inputs.task }}
+
+            RULES:
+            - Audit the actual source before editing.
+            - Preserve the existing native Battery, Charging, ROG and FPS tabs.
+            - Do not introduce WebUI.
+            - Preserve existing working features.
+            - Do not remove or weaken regression tests to make them pass.
+            - Do not expose, print or modify API secrets.
+            - Do not modify GitHub workflows or release packaging
+              unless explicitly required by the task.
+            - Do not install anything on a physical device.
+            - Do not reboot any device.
+            - Do not make changes directly to main.
+            - Keep changes focused and reversible.
+            - Run relevant existing regression tests.
+            - Report files changed, tests executed, failures,
+              and any remaining risks.
+            - If uncertain, explain rather than inventing a fix.
+
+      - name: Create repair Pull Request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ github.token }}
+          base: main
+          branch: codex/repair-${{ github.run_id }}
+          delete-branch: false
+          title: "🤖 Codex AI Repair"
+          commit-message: "fix: automated Codex repair"
+          body: |
+            ## Codex AI Repair
+
+            Automated changes proposed by Codex.
+
+            Please review the source changes and CI results
+            before merging.
+
+            No automatic merge is enabled.
+            
