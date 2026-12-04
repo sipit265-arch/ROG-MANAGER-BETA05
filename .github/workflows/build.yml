@@ -70,7 +70,7 @@ jobs:
           test "$CODE" = "891"
           test "$NAME" = "8.8.1 Beta-0.5"
 
-          apksigner verify --verbose "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
           sha256sum "$APK"
 
       - name: Upload APK artifact
