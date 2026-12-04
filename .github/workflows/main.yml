@@ -1,0 +1,73 @@
+
+name: ROG MANAGER - CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - "feature/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rog-manager-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shell-audit:
+    name: Shell syntax and source checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Beta-0.5 source directory
+        run: |
+          test -d ROGMANAGER-8.8.1-BETA-0.5
+          test -d ROGMANAGER-8.8.1-BETA-0.5/tests
+          test -f ROGMANAGER-8.8.1-BETA-0.5/app/build.gradle.kts
+          test -f ROGMANAGER-8.8.1-BETA-0.5/README-BUILD-AND-RELEASE.md
+
+      - name: Check shell script syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="ROGMANAGER-8.8.1-BETA-0.5"
+          count=0
+
+          while IFS= read -r -d '' file; do
+            echo "Checking: $file"
+            bash -n "$file"
+            count=$((count + 1))
+          done < <(find "$ROOT" -type f -name '*.sh' -print0)
+
+          echo "Shell syntax PASS: $count files"
+
+      - name: Run version consistency audit
+        run: |
+          cd ROGMANAGER-8.8.1-BETA-0.5
+          bash tests/version-consistency-check.sh
+
+      - name: Run QS theme regression audit
+        run: |
+          cd ROGMANAGER-8.8.1-BETA-0.5
+          bash tests/qs-theme-regression.sh
+
+      - name: Run FC logic regression
+        run: |
+          cd ROGMANAGER-8.8.1-BETA-0.5
+          bash tests/fc/run-fc-logic-tests.sh
+
+      - name: Run FPS and welcome regression
+        run: |
+          cd ROGMANAGER-8.8.1-BETA-0.5
+          bash tests/fps/beta05-overlay-welcome-check.sh
+          bash tests/welcome/welcome-slideshow-audit.sh
+          
